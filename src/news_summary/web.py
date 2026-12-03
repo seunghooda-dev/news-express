@@ -7139,11 +7139,11 @@ def _filter_drafts_by_query(drafts, query: str):
 
 
 def _region_options(config_path: Path) -> list[str]:
+    # enabled: false인 기관도 넣는다 — 서버 수집만 끈 것이고 로컬 PC 중계가 원문을 계속 채운다
+    # (docs/01-plan/features/gwangju-province-relay.plan.md). 빼면 도청과 함께 '광주·전남 전체'가 사라진다.
     regions = []
     seen = set()
     for source in load_sources(config_path):
-        if not source.enabled:
-            continue
         region = source.region.strip()
         if region and region not in seen:
             regions.append(region)

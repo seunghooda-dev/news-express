@@ -1476,9 +1476,9 @@ def test_dashboard_source_cards_show_yesterday_and_today_counts(monkeypatch):
     for title, published_at in (("오늘 보도자료", today), ("어제 보도자료", yesterday)):
         store.add_press_release(
             PressRelease(
-                source_id="gwangju-seogu",
-                source_name="광주 서구청 보도자료",
-                region="광주 서구",
+                source_id="mokpo-city",
+                source_name="목포시청 보도자료",
+                region="목포",
                 title=title,
                 url=f"https://example.com/{title}",
                 content="기관별 수집 상태 테스트 본문입니다.",
@@ -1486,8 +1486,8 @@ def test_dashboard_source_cards_show_yesterday_and_today_counts(monkeypatch):
             )
         )
     store.record_source_collection_status(
-        source_id="gwangju-seogu",
-        source_name="광주 서구청 보도자료",
+        source_id="mokpo-city",
+        source_name="목포시청 보도자료",
         status="failed",
         message="ReadTimeout",
         failure_stage="외부 사이트 응답 지연",
@@ -1504,14 +1504,14 @@ def test_dashboard_source_cards_show_yesterday_and_today_counts(monkeypatch):
 
     assert '<details class="source-board">' in dashboard_html
     assert '<details class="source-board" open' not in dashboard_html
-    assert "광주 서구 ·" in dashboard_html
-    assert "전남광주통합특별시 광주 서구 ·" not in dashboard_html
+    assert "목포 ·" in dashboard_html
+    assert "전남광주통합특별시 목포 ·" not in dashboard_html
     assert "어제 1건 · 오늘 1건" in dashboard_html
     assert "누적 2건" not in dashboard_html
     assert "mobile-source-board" not in dashboard_html
-    assert "광주 서구청 보도자료" in dashboard_html
+    assert "목포시청 보도자료" in dashboard_html
     assert "오늘 원문 1건이 수집돼 정상으로 봅니다" in dashboard_html
-    assert 'href="/sources/gwangju-seogu"' in dashboard_html
+    assert 'href="/sources/mokpo-city"' in dashboard_html
 
 
 def test_region_display_label_removes_common_integrated_city_prefix():
@@ -1723,24 +1723,43 @@ def test_dashboard_shows_latest_pending_drafts_across_dates(monkeypatch):
     assert "초안 " in dashboard_html
 
 
+def test_region_filter_keeps_regions_of_sources_filled_by_local_relay():
+    # 서버 수집을 끈(enabled: false) 기관은 로컬 PC 중계가 원문을 계속 채운다(2026-12-04 도청·광주 4개 구청 편입).
+    # 지역 필터에서 빠지면 그 기관 글을 지역으로 고를 수 없고, 도청이 빠지면 '광주·전남 전체'까지 사라진다.
+    from news_summary.settings import load_sources
+    from news_summary.web import _region_options
+
+    config_path = Path("config/municipalities.yaml")
+    sources = load_sources(config_path)
+    relay_regions = [source.region for source in sources if not source.enabled]
+    assert relay_regions  # 중계 기관이 없으면 이 테스트가 아무것도 지키지 않는다
+
+    options = _region_options(config_path)
+
+    for region in relay_regions:
+        assert region in options
+    assert "전남광주통합특별시" in options
+    assert len(options) == len(set(options)) == len({source.region for source in sources})
+
+
 def test_source_status_records_collection_failures(monkeypatch):
     db_path = Path(f"data/.test_source_status_{uuid4().hex}.sqlite").resolve()
     monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
     store = Store(db_path)
     store.init_db()
     store.record_source_collection_status(
-        "gwangju-seogu",
-        "광주 서구청 보도자료",
+        "mokpo-city",
+        "목포시청 보도자료",
         "failed",
-        "광주 서구청 보도자료 수집 실패: 타임아웃",
+        "목포시청 보도자료 수집 실패: 타임아웃",
         failure_stage="사이트 접속",
         failure_reason="응답 지연 또는 타임아웃",
     )
     release_id = store.add_press_release(
         PressRelease(
-            source_id="gwangju-seogu",
-            source_name="광주 서구청 보도자료",
-            region="광주 서구",
+            source_id="mokpo-city",
+            source_name="목포시청 보도자료",
+            region="목포",
             title="첨부 표시 테스트 원문",
             url="https://example.com/gwangju-asset-release",
             content="광주시는 첨부 표시 기능을 점검한다고 밝혔다.",
@@ -1768,13 +1787,13 @@ def test_source_status_records_collection_failures(monkeypatch):
     client = app.test_client()
 
     dashboard_html = client.get("/").data.decode("utf-8")
-    detail_html = client.get("/sources/gwangju-seogu").data.decode("utf-8")
+    detail_html = client.get("/sources/mokpo-city").data.decode("utf-8")
 
     assert "외부 사이트 응답 지연" in dashboard_html
     assert "응답 지연 또는 타임아웃" in dashboard_html
     assert "최근 수집 점검" in detail_html
     assert "외부 사이트 응답 지연" in detail_html
-    assert "광주 서구청 보도자료 수집 실패: 타임아웃" in detail_html
+    assert "목포시청 보도자료 수집 실패: 타임아웃" in detail_html
     assert "최근 첨부 사진/파일" in detail_html
     assert preview_src in detail_html
     assert '<img src="https://example.com/gwangju-photo.png"' not in detail_html
@@ -8609,15 +8628,27 @@ def test_source_coverage_report_covers_required_municipal_sources():
     # 서버(싱가포르)에서 연결이 차단된 곳은 자동 수집에서 빼고 로컬 PC 중계가
     # 대신 채운다 — 강진(2026-08-26 실측) · 광주 남구(2026-09-01 실측, 개편된 새
     # 주소도 서버에서는 ConnectTimeout) · 구례(2026-09-06) · 영광(2026-11-17 16:08부터
-    # 연속 ConnectTimeout, 로컬은 정상) · 장성(2026-11-21부터 연속 HTTP 400, 로컬은 정상).
+    # 연속 ConnectTimeout, 로컬은 정상) · 장성(2026-11-21부터 연속 HTTP 400, 로컬은 정상) ·
+    # 전남광주통합특별시청·광주 동구·서구·북구·광산구(2026-12-04 확인, 7일 내내 타임아웃, 로컬은 정상).
     # 필수 목록에는 남겨 두어 운영 화면이 계속
     # 상기시키므로 warning이 정상 상태다. 되살릴 때 이 테스트가 실패하며 함께 갱신된다.
     assert report["status_level"] == "warning"
     assert report["expected_total"] == 28
     assert report["configured_required_count"] == 28
-    assert report["enabled_required_count"] == 23
+    assert report["enabled_required_count"] == 18
     assert report["missing_labels"] == []
-    assert report["disabled_labels"] == ["광주 남구", "구례", "강진", "영광", "장성"]
+    assert report["disabled_labels"] == [
+        "광주 동구",
+        "광주 서구",
+        "광주 남구",
+        "광주 북구",
+        "광주 광산구",
+        "전남광주통합특별시청",
+        "구례",
+        "강진",
+        "영광",
+        "장성",
+    ]
     assert report["duplicate_ids"] == []
 
 
@@ -8667,9 +8698,10 @@ def test_operations_page_shows_source_coverage_card(monkeypatch):
     html = operations_html(client)
 
     assert "수집 대상 커버리지" in html
-    # 강진·광주 남구·구례·영광·장성을 자동 수집에서 뺐으므로 23/28로 표시되고 비활성화 경고가 뜬다.
-    assert "23/28" in html
-    assert "필수 기관 5곳이 비활성화되어 있습니다." in html
+    # 강진·광주 남구·구례·영광·장성과 도청·광주 동구·서구·북구·광산구를 자동 수집에서 뺐으므로
+    # 18/28로 표시되고 비활성화 경고가 뜬다.
+    assert "18/28" in html
+    assert "필수 기관 10곳이 비활성화되어 있습니다." in html
 
 
 def test_collection_check_coverage_report_flags_unchecked_business_day_sources(monkeypatch):
@@ -9931,8 +9963,8 @@ def test_recrawl_dashboard_shows_live_progress_and_starts_background_job(monkeyp
 
     response = client.post("/recrawl", data={"limit": "10"}, follow_redirects=True)
     assert response.status_code == 200
-    # 초안 한도는 max(활성 기관 수 × 10, 250)이다. 강진·광주 남구·구례·영광·장성 비활성화로
-    # 활성 23곳 × 10 = 230이 바닥값 250보다 작아져 250이 적용된다.
+    # 초안 한도는 max(활성 기관 수 × 10, 250)이다. 중계로 넘긴 10곳 비활성화로
+    # 활성 18곳 × 10 = 180이 바닥값 250보다 작아져 250이 적용된다.
     assert collector.calls == [(10, 250, "수동 재수집")]
 
     status = client.get("/recrawl/status").get_json()

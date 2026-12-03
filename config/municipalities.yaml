@@ -30,7 +30,12 @@ sources:
   - id: gwangju-donggu
     name: 광주 동구청 보도자료
     region: 전남광주통합특별시 광주 동구
-    enabled: true
+    # 2026-12-04 자동 수집에서 제외한다(도청·서구·북구·광산구도 같다). 서버(싱가포르)가 최근 7일
+    # 매 회차 타임아웃(기관당 502건)이라 보관 원문이 0건이었다. 이 PC(한국 IP)에서는 같은 설정으로
+    # 12/3 글까지 정상 수집되므로 서버 출구 IP 차단이다. 타임아웃은 '일시 장애'로 분류돼 서비스 상태
+    # 경고에도 뜨지 않았다. 로컬 PC 중계가 대신 채운다(C:\Users\seung\news-express-gangjin-relay,
+    # docs/01-plan/features/gwangju-province-relay.plan.md). 차단이 풀리면 true로 되돌리고 중계에서 뺀다.
+    enabled: false
     type: html_board
     # 본문·첨부 모두 사진을 싣지 않는 게시판(2026-07-29 확인) — 사진 첨부 점검 제외
     expects_images: false
@@ -49,7 +54,8 @@ sources:
   - id: gwangju-seogu
     name: 광주 서구청 보도자료
     region: 전남광주통합특별시 광주 서구
-    enabled: true
+    # 2026-12-04 자동 수집에서 제외, 로컬 PC 중계가 채운다 — 이유는 광주 동구와 같다(서버 타임아웃).
+    enabled: false
     type: html_board
     list_url: "https://www.seogu.gwangju.kr/board.es?mid=c50501000000&bid=0154"
     include_url_contains:
@@ -94,7 +100,8 @@ sources:
   - id: gwangju-bukgu
     name: 광주 북구청 보도자료
     region: 전남광주통합특별시 광주 북구
-    enabled: true
+    # 2026-12-04 자동 수집에서 제외, 로컬 PC 중계가 채운다 — 이유는 광주 동구와 같다(서버 타임아웃).
+    enabled: false
     type: html_board
     # 상세에 첨부 자체가 없는 게시판(2026-07-29 확인) — 사진 첨부 점검 제외
     expects_images: false
@@ -114,7 +121,8 @@ sources:
   - id: gwangju-gwangsan
     name: 광주 광산구청 보도자료
     region: 전남광주통합특별시 광주 광산구
-    enabled: true
+    # 2026-12-04 자동 수집에서 제외, 로컬 PC 중계가 채운다 — 이유는 광주 동구와 같다(서버 타임아웃).
+    enabled: false
     type: html_board
     list_url: "https://www.gwangsan.go.kr/boardList.do?boardId=REPORT_NEW&pageId=www16"
     include_url_contains:
@@ -127,7 +135,8 @@ sources:
   - id: jeonnam-province
     name: 전남광주통합특별시청 보도자료
     region: 전남광주통합특별시
-    enabled: true
+    # 2026-12-04 자동 수집에서 제외, 로컬 PC 중계가 채운다 — 이유는 광주 동구와 같다(서버 타임아웃).
+    enabled: false
     type: html_board
     list_url: "https://www.jeonnam-gwangju.go.kr/boardList.do?pageId=jngj22&boardId=JG_0000000003&recordCnt=30"
     base_url: "https://www.jeonnam-gwangju.go.kr"
