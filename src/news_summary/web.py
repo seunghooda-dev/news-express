@@ -5623,20 +5623,18 @@ def _operations_health_report(
     disabled_source_ids = _disabled_source_ids(config_path)
     latest_rows = [row for row in latest_rows if str(row["source_id"]) not in disabled_source_ids]
 
+    streak_started = _failure_streak_started_at(status_sequence_rows)
+    now_utc = datetime.now(timezone.utc)
     unresolved_rows = [
         row
         for row in latest_rows
-        if str(row["status"]) == "failed" and consecutive_failures.get(str(row["source_id"]), 0) >= 3
-        and not is_transient_site_failure(str(row["failure_stage"] or ""), str(row["failure_reason"] or ""))
+        if _is_unresolved_collection_failure(row, consecutive_failures, streak_started, now_utc)
     ]
+    unresolved_ids = {str(row["source_id"]) for row in unresolved_rows}
     temporary_rows = [
         row
         for row in latest_rows
-        if str(row["status"]) == "failed"
-        and (
-            consecutive_failures.get(str(row["source_id"]), 0) < 3
-            or is_transient_site_failure(str(row["failure_stage"] or ""), str(row["failure_reason"] or ""))
-        )
+        if str(row["status"]) == "failed" and str(row["source_id"]) not in unresolved_ids
     ]
 
     if unresolved_rows:
@@ -5989,21 +5987,18 @@ def _source_collection_health_payload(store: Store, config_path: Path | None = N
             source_latest_failure[source_id] = row
     failure_stage_counts = Counter(str(row["failure_stage"] or "수집 실패") for row in failure_rows)
     consecutive_failures = _consecutive_failure_counts(status_sequence_rows)
+    streak_started = _failure_streak_started_at(status_sequence_rows)
+    now_utc = datetime.now(timezone.utc)
     unresolved_rows = [
         row
         for row in latest_rows
-        if str(row["status"]) == "failed"
-        and consecutive_failures.get(str(row["source_id"]), 0) >= 3
-        and not is_transient_site_failure(str(row["failure_stage"] or ""), str(row["failure_reason"] or ""))
+        if _is_unresolved_collection_failure(row, consecutive_failures, streak_started, now_utc)
     ]
+    unresolved_ids = {str(row["source_id"]) for row in unresolved_rows}
     temporary_rows = [
         row
         for row in latest_rows
-        if str(row["status"]) == "failed"
-        and (
-            consecutive_failures.get(str(row["source_id"]), 0) < 3
-            or is_transient_site_failure(str(row["failure_stage"] or ""), str(row["failure_reason"] or ""))
-        )
+        if str(row["status"]) == "failed" and str(row["source_id"]) not in unresolved_ids
     ]
     if unresolved_rows:
         status = "error"
@@ -7918,6 +7913,46 @@ def _consecutive_failure_counts(rows) -> dict[str, int]:
         else:
             stopped_sources.add(source_id)
     return counts
+
+
+# 일시 장애(응답 지연·접속 오류)라도 성공 없이 이 시간 넘게 이어지면 미복구로 본다. 자동 복구가 일시 장애
+# 재검증을 6시간 쉬는 것(scheduler 기본 21600초)과 맞춘다. 2026-12-04 도청·광주 4개 구청이 7일 내내
+# 타임아웃이었는데 '일시 장애 재검증'으로만 남아 경고가 뜨지 않았다(long-transient-failure-alert.plan.md).
+LONG_TRANSIENT_FAILURE_HOURS = 6
+
+
+def _failure_streak_started_at(rows) -> dict[str, datetime]:
+    """소스별 현재 연속 실패 구간에서 가장 이른 점검 시각. rows는 recent_source_run_statuses 순서(source_id, id DESC)다."""
+    started: dict[str, datetime] = {}
+    stopped_sources: set[str] = set()
+    for row in rows:
+        source_id = str(row["source_id"])
+        if source_id in stopped_sources:
+            continue
+        if str(row["status"]) != "failed":
+            stopped_sources.add(source_id)
+            continue
+        checked_at = _parse_datetime(row["checked_at"])
+        if checked_at:
+            started[source_id] = checked_at
+    return started
+
+
+def _is_unresolved_collection_failure(
+    row,
+    consecutive_failures: dict[str, int],
+    streak_started: dict[str, datetime],
+    now_utc: datetime,
+) -> bool:
+    source_id = str(row["source_id"])
+    if str(row["status"]) != "failed" or consecutive_failures.get(source_id, 0) < 3:
+        return False
+    if not is_transient_site_failure(str(row["failure_stage"] or ""), str(row["failure_reason"] or "")):
+        return True
+    started = streak_started.get(source_id)
+    return started is not None and now_utc - started.astimezone(timezone.utc) >= timedelta(
+        hours=LONG_TRANSIENT_FAILURE_HOURS
+    )
 
 
 def _source_summaries(store: Store, config_path: Path) -> list[dict[str, object]]:

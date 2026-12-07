@@ -2160,10 +2160,12 @@ class Store:
         그중 하나는 공개 첫 화면이 매 요청마다 부른다. 무료 DB 전송량이 이미
         한도를 넘긴 서비스에서 이 조합은 그대로 비용이다(2026-08-11 감사).
         """
+        # checked_at은 연속 실패가 언제부터인지 보려고 함께 준다 — 일시 장애가 6시간 넘게 이어지면 미복구로 올린다
+        # (docs/01-plan/features/long-transient-failure-alert.plan.md).
         sql = """
-            SELECT source_id, status
+            SELECT source_id, status, checked_at
             FROM (
-                SELECT source_id, status, id,
+                SELECT source_id, status, checked_at, id,
                        ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY id DESC) AS rn
                 FROM source_collection_runs
             ) ranked

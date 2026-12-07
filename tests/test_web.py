@@ -3332,6 +3332,91 @@ sources:
     assert payload["source_collection_message"] == "지자체 수집 상태 정상 범위"
 
 
+LONG_TRANSIENT_SOURCES_YAML = """
+sources:
+  - id: active-county
+    name: 활성군청 보도자료
+    region: 전남 활성
+    type: html_board
+"""
+
+
+def _record_runs_hours_ago(store: Store, hours_ago: list[float], status: str = "failed") -> None:
+    """활성군청 점검 기록을 오래된 것부터 넣고 checked_at을 그 시각으로 되돌린다(id 순서 = 시간 순서)."""
+    for hours in hours_ago:
+        if status == "failed":
+            store.record_source_collection_status(
+                "active-county", "활성군청 보도자료", "failed", "활성군청 보도자료 수집 실패: ConnectTimeout",
+                failure_stage="외부 사이트 응답 지연", failure_reason="응답 지연 또는 타임아웃",
+            )
+        else:
+            store.record_source_collection_status("active-county", "활성군청 보도자료", "ok", "정상 수집")
+        checked_at = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        with store.connect() as conn:
+            row_id = conn.execute("SELECT MAX(id) AS id FROM source_collection_runs").fetchone()["id"]
+            conn.execute("UPDATE source_collection_runs SET checked_at = ? WHERE id = ?", (checked_at, row_id))
+
+
+def test_source_collection_health_flags_timeouts_lasting_over_six_hours_as_unresolved(tmp_path):
+    """타임아웃(일시 장애)이라도 성공 없이 6시간 넘게 이어지면 미복구다.
+
+    2026-12-04: 도청·광주 4개 구청이 7일 내내 타임아웃이었는데 '일시 장애 재검증'으로만 남아 경고가 안 떴다.
+    """
+    store = Store(Path(f"data/.test_long_transient_{uuid4().hex}.sqlite").resolve())
+    store.init_db()
+    _record_runs_hours_ago(store, [7, 6, 5, 4, 3, 2, 1, 0])
+    config_path = tmp_path / "sources.yaml"
+    config_path.write_text(LONG_TRANSIENT_SOURCES_YAML, encoding="utf-8")
+
+    from news_summary.web import _source_collection_health_payload
+
+    payload = _source_collection_health_payload(store, config_path)
+
+    assert payload["source_collection_status"] == "error"
+    assert payload["source_collection_message"] == "미복구 수집 실패 기관 1곳"
+    assert payload["source_collection_unresolved_count"] == 1
+    assert payload["source_collection_temporary_count"] == 0
+    assert payload["source_collection_unresolved_sources"][0]["source_id"] == "active-county"
+
+
+def test_source_collection_health_keeps_short_timeouts_temporary(tmp_path):
+    """성공 뒤 2시간째 타임아웃(연속 4회)은 종전대로 일시 장애 재검증 대상이다."""
+    store = Store(Path(f"data/.test_short_transient_{uuid4().hex}.sqlite").resolve())
+    store.init_db()
+    _record_runs_hours_ago(store, [3], status="ok")
+    _record_runs_hours_ago(store, [2, 1.5, 1, 0])
+    config_path = tmp_path / "sources.yaml"
+    config_path.write_text(LONG_TRANSIENT_SOURCES_YAML, encoding="utf-8")
+
+    from news_summary.web import _source_collection_health_payload
+
+    payload = _source_collection_health_payload(store, config_path)
+
+    assert payload["source_collection_status"] == "warning"
+    assert payload["source_collection_message"] == "일시 장애 재검증 대상 1곳"
+    assert payload["source_collection_unresolved_count"] == 0
+    assert payload["source_collection_temporary_count"] == 1
+
+
+def test_operations_health_flags_timeouts_lasting_over_six_hours_as_unresolved(monkeypatch, tmp_path):
+    """운영 화면 점검도 서비스 상태와 같은 규칙으로 긴 타임아웃을 미복구 기관에 올린다."""
+    db_path = Path(f"data/.test_ops_long_transient_{uuid4().hex}.sqlite").resolve()
+    monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
+    store = Store(db_path)
+    store.init_db()
+    _record_runs_hours_ago(store, [7, 6, 5, 4, 3, 2, 1, 0])
+    config_path = tmp_path / "sources.yaml"
+    config_path.write_text(LONG_TRANSIENT_SOURCES_YAML, encoding="utf-8")
+
+    from news_summary.web import _operations_health_report
+
+    report = _operations_health_report(store, None, {"total": 0}, config_path)
+
+    assert report["unresolved_count"] == 1
+    assert report["temporary_count"] == 0
+    assert any(issue.startswith("미복구 기관: 활성군청 보도자료 8회 연속 실패") for issue in report["issues"])
+
+
 def test_visitor_logs_export_requires_operations_password(monkeypatch):
     """CSV 내보내기도 운영 관리 잠금 뒤에 있어야 한다."""
     db_path = Path(f"data/.test_visitor_csv_auth_{uuid4().hex}.sqlite").resolve()
