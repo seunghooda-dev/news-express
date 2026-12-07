@@ -290,8 +290,12 @@ sources:
     include_url_contains:
       - "view.do"
       - "BBS_0000000000000300"
+    # 2026-12-07 본 목록(div.board_photo)만 잡고 게시일은 목록 span.date를 쓴다. 12/03부터 목록에
+    # '오늘의 구례' 팝업(지난 글 링크 61개)이 붙었고 상세 '작성일'은 모든 글이 12-03이라, 지난 글이
+    # 12/03자 새 글로 들어갔다(docs/01-plan/features/gurye-today-popup-fix.plan.md).
     selectors:
-      link: "a[href*='view.do'][href*='BBS_0000000000000300']"
+      link: "div.board_photo a[href*='view.do'][href*='BBS_0000000000000300']"
+      published_at: "span.date"
       content: *common_content
 
   - id: goheung-county

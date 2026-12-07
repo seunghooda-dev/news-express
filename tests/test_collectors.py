@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from bs4 import BeautifulSoup
 import httpx
 
@@ -12,6 +14,7 @@ from news_summary.collectors import (
     public_press_release_url,
 )
 from news_summary.models import Source
+from news_summary.settings import load_sources
 
 
 def test_extract_detail_content_keeps_form_wrapped_board_body():
@@ -1206,3 +1209,71 @@ def test_collect_json_board_without_detail_config_skips_asset_lookup(monkeypatch
     # 상세 API 설정이 없으면 추가 요청 없이 기존처럼 동작한다.
     assert items[0].assets == []
     assert len(calls) == 1
+
+
+def test_gurye_config_collects_main_list_only_with_list_dates(monkeypatch):
+    # 2026-12-03 구례 목록에 '오늘의 구례' 팝업(지난 글 링크 61개)이 생겼고, 상세 '작성일'은 모든 글이 12-03이다.
+    # 본 목록(div.board_photo)만 받고 게시일은 목록 span.date를 써야 지난 글이 새 글로 들어가지 않는다
+    # (docs/01-plan/features/gurye-today-popup-fix.plan.md).
+    source = next(s for s in load_sources(Path("config/municipalities.yaml")) if s.id == "gurye-county")
+    view = "/board/view.do?bbsId=BBS_0000000000000300&pageIndex=1&menuNo=115004006000&nttId="
+    list_html = f"""
+    <div id="contentArea"><div id="content"><div class="boardGroup"><div class="board_photo"><ul>
+      <li><a href="{view}84801"><div class="txt"><span class="tit">구례군, 적극행정 우수공무원 선정</span>
+          <span class="date">2026-12-03</span></div></a></li>
+      <li><a href="{view}84789"><div class="txt"><span class="tit">구례군, 전기안전토털서비스 실시</span>
+          <span class="date">2026-11-27</span></div></a></li>
+    </ul></div></div></div></div>
+    <div id="todayGurye_view" class="layer_pop"><div class="todayGurye_view_wrap"><div class="con">
+      <div class="today_section"><ul>
+        <li class="news"><a href="{view}84736"><span class="tag">보도자료</span><em>구례오리협회, 청둥오리훈제 기탁</em></a></li>
+        <li class="news"><a href="{view}84728"><span class="tag">보도자료</span><em>구례군, 신규공직자 워크숍 성료</em></a></li>
+      </ul></div></div></div></div>
+    """
+    bodies = {
+        "84801": "구례군은 적극행정 우수공무원을 선정했다고 밝혔다. 구례군은 군정 발전에 기여한 공무원을 심사해 "
+        "우수공무원으로 선정하고 시상했다. 군은 앞으로도 적극행정 문화를 확산하기 위해 노력할 계획이다.",
+        "84789": "구례군은 지난 26일 한국전기안전공사와 협력해 전기안전토털서비스를 실시했다고 밝혔다. 구례군은 "
+        "마을 주민의 노후 전기설비를 점검하고 교체했다. 군은 앞으로도 전기안전 서비스를 이어갈 계획이다.",
+    }
+    requested = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, text):
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            requested.append(url)
+            if "list.do" in url:
+                return FakeResponse(list_html)
+            ntt_id = url.rsplit("nttId=", 1)[-1]
+            body = bodies.get(ntt_id, "구례군은 지난 행사를 마쳤다고 밝혔다. " * 6)
+            return FakeResponse(
+                "<div class='view_info'>작성자 : 담당과 작성일 : 2026-12-03 조회수 : 271</div>"
+                f"<div class='board_view'>{body}</div>"
+            )
+
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", FakeClient)
+
+    items = collect_html_board(source, limit=30)
+
+    assert [(item.url.rsplit("nttId=", 1)[-1], item.published_at[:10]) for item in items] == [
+        ("84801", "2026-12-03"),
+        ("84789", "2026-11-27"),
+    ]
+    assert not any(url.endswith(("84736", "84728")) for url in requested)
