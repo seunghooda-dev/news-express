@@ -1,7 +1,7 @@
 from pathlib import Path
 from uuid import uuid4
 
-from news_summary.models import ArticleDraft, PressRelease
+from news_summary.models import ArticleDraft, PressRelease, PressReleaseAsset
 from news_summary.storage import INDEX_STATEMENTS, POSTGRES_SCHEMA_INIT_LOCK_ID, Store
 
 
@@ -421,3 +421,96 @@ def test_get_app_metadata_prefix_query_converts_to_two_postgres_placeholders():
     converted = _postgres_sql("SELECT key, value FROM app_metadata WHERE SUBSTR(key, 1, ?) = ?")
 
     assert converted == "SELECT key, value FROM app_metadata WHERE SUBSTR(key, 1, %s) = %s"
+
+
+def test_add_press_release_keeps_asset_ids_for_unchanged_urls_on_recollect():
+    """매시 재수집이 첨부 id를 바꾸면, 한 시간 전에 연 초안 화면의 미리보기·다운로드 주소가 404가 된다.
+
+    2026-12-08 프로덕션 실측 — 해남 첨부 id가 19:37과 20:11 사이에 바뀌어 옛 미리보기 주소가 404였다.
+    url이 그대로인 첨부는 행(id)을 남기고 바뀐 칸만 고친다. 사라진 첨부만 지우고, 새 첨부만 새로 넣는다.
+    """
+    db_path = Path(f"data/.test_asset_ids_stable_{uuid4().hex}.sqlite").resolve()
+    store = Store(db_path)
+    store.init_db()
+
+    def make(assets: list[PressReleaseAsset]) -> PressRelease:
+        return PressRelease(
+            source_id="haenam-county",
+            source_name="해남군청 보도자료",
+            region="전남 해남",
+            title="해남군, 첨부 유지 점검",
+            url="https://example.com/press/stable-assets",
+            content="해남군은 재수집 때 첨부 주소가 유지되는지 점검한다고 밝혔다.",
+            published_at="2026-12-08",
+            assets=assets,
+        )
+
+    photo_url = "https://example.com/upload/photo1.jpg"
+    file_url = "https://example.com/download?fileId=1"
+    new_photo_url = "https://example.com/upload/photo2.jpg"
+    release_id = store.add_press_release(
+        make(
+            [
+                PressReleaseAsset(url=photo_url, title="현장 사진", filename="photo1.jpg",
+                                  content_type="image/jpeg", asset_type="image", is_image=True),
+                PressReleaseAsset(url=file_url, title="보도자료 원문", filename="press.hwp",
+                                  content_type="application/x-hwp"),
+            ]
+        )
+    )
+    assert release_id is not None
+    before = {row["url"]: int(row["id"]) for row in store.press_release_assets(release_id)}
+
+    # 재수집: 원문 hwp는 빠지고, 새 사진이 앞에 붙고, 남은 사진은 제목이 바뀌었다.
+    assert store.add_press_release(
+        make(
+            [
+                PressReleaseAsset(url=new_photo_url, title="추가 사진", filename="photo2.jpg",
+                                  content_type="image/jpeg", asset_type="image", is_image=True),
+                PressReleaseAsset(url=photo_url, title="현장 사진(수정)", filename="photo1.jpg",
+                                  content_type="image/jpeg", asset_type="image", is_image=True),
+            ]
+        )
+    ) is None
+
+    rows = store.press_release_assets(release_id)
+    assert [row["url"] for row in rows] == [new_photo_url, photo_url]
+    kept = rows[1]
+    assert int(kept["id"]) == before[photo_url]
+    assert kept["title"] == "현장 사진(수정)"
+    assert int(kept["sort_order"]) == 1
+    assert int(rows[0]["id"]) not in before.values()
+    # 열어 둔 화면의 옛 주소: 남은 사진은 그대로 열리고, 사라진 첨부만 없다.
+    assert store.get_press_release_asset(before[photo_url]) is not None
+    assert store.get_press_release_asset(before[file_url]) is None
+
+
+def test_add_press_release_keeps_first_collected_at_on_recollect():
+    """collected_at은 처음 수집한 시각이다 — 목록의 "수집 N분 전"이 그 값을 신선도로 보여 준다.
+
+    매시 재수집이 덮어쓰면 며칠 된 원문도 방금 들어온 것처럼 보이고, 게시일 없는 원문은
+    COALESCE(published_at, collected_at) 날짜 계산에서 날마다 '오늘'로 잡힌다.
+    """
+    db_path = Path(f"data/.test_first_collected_at_{uuid4().hex}.sqlite").resolve()
+    store = Store(db_path)
+    store.init_db()
+
+    def make(title: str, collected_at: str) -> PressRelease:
+        return PressRelease(
+            source_id="haenam-county",
+            source_name="해남군청 보도자료",
+            region="전남 해남",
+            title=title,
+            url="https://example.com/press/first-collected",
+            content="해남군은 재수집 때 처음 수집 시각이 유지되는지 점검한다고 밝혔다.",
+            published_at="2026-12-08",
+            collected_at=collected_at,
+        )
+
+    release_id = store.add_press_release(make("첫 제목", "2026-12-08T10:37:00+00:00"))
+    assert release_id is not None
+    assert store.add_press_release(make("갱신 제목", "2026-12-08T11:11:00+00:00")) is None
+
+    row = store.get_press_release(release_id)
+    assert row["title"] == "갱신 제목"
+    assert row["collected_at"] == "2026-12-08T10:37:00+00:00"

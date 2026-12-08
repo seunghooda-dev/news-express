@@ -903,7 +903,7 @@ class Store:
                     """
                     UPDATE press_releases
                     SET source_id = ?, source_name = ?, region = ?, title = ?,
-                        content = ?, published_at = COALESCE(?, published_at), collected_at = ?,
+                        content = ?, published_at = COALESCE(?, published_at),
                         validation_status = ?, validation_note = ?
                     WHERE url = ?
                     """,
@@ -914,7 +914,6 @@ class Store:
                         item.title,
                         item.content,
                         item.published_at,
-                        item.collected_at,
                         item.validation_status,
                         item.validation_note,
                         item_url,
@@ -962,26 +961,64 @@ class Store:
         press_release_id: int,
         assets: list[PressReleaseAsset],
     ) -> None:
-        conn.execute("DELETE FROM press_release_assets WHERE press_release_id = ?", (press_release_id,))
-        if not assets:
-            return
-        rows = [
-            (
-                press_release_id,
+        # 매시 재수집마다 지우고 다시 넣으면 첨부 id가 바뀌어, 열어 둔 화면의 미리보기·다운로드
+        # 주소(id 기반)가 404가 된다(2026-12-08 해남 실측). url이 그대로인 첨부는 행을 남기고
+        # 바뀐 칸만 고치며, 사라진 첨부만 지우고 새 첨부만 넣는다.
+        wanted: dict[str, tuple[object, ...]] = {}
+        for index, asset in enumerate(assets):
+            if not asset.url:
+                continue
+            url = _canonical_url(asset.url)
+            if url in wanted:
+                continue  # 같은 url은 처음 것만 — 예전 ON CONFLICT DO NOTHING과 같은 결과다.
+            wanted[url] = (
                 asset.asset_type,
-                _canonical_url(asset.url),
                 asset.title,
                 asset.filename,
                 asset.content_type,
                 1 if asset.is_image else 0,
                 index,
-                _now(),
             )
-            for index, asset in enumerate(assets)
-            if asset.url
-        ]
-        if not rows:
+        existing = conn.execute(
+            """
+            SELECT id, url, asset_type, title, filename, content_type, is_image, sort_order
+            FROM press_release_assets
+            WHERE press_release_id = ?
+            """,
+            (press_release_id,),
+        ).fetchall()
+        stale_ids: list[int] = []
+        updates: list[tuple[object, ...]] = []
+        for row in existing:
+            values = wanted.pop(str(row["url"]), None)
+            if values is None:
+                stale_ids.append(int(row["id"]))
+                continue
+            current = (
+                row["asset_type"],
+                row["title"],
+                row["filename"],
+                row["content_type"],
+                int(row["is_image"]),
+                int(row["sort_order"]),
+            )
+            if current != values:
+                updates.append((*values, int(row["id"])))
+        if stale_ids:
+            placeholders = ",".join("?" for _ in stale_ids)
+            conn.execute(f"DELETE FROM press_release_assets WHERE id IN ({placeholders})", tuple(stale_ids))
+        if updates:
+            conn.executemany(
+                """
+                UPDATE press_release_assets
+                SET asset_type = ?, title = ?, filename = ?, content_type = ?, is_image = ?, sort_order = ?
+                WHERE id = ?
+                """,
+                updates,
+            )
+        if not wanted:
             return
+        now = _now()
         conn.executemany(
             """
             INSERT INTO press_release_assets
@@ -989,7 +1026,10 @@ class Store:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (press_release_id, url) DO NOTHING
             """,
-            rows,
+            [
+                (press_release_id, asset_type, url, title, filename, content_type, is_image, sort_order, now)
+                for url, (asset_type, title, filename, content_type, is_image, sort_order) in wanted.items()
+            ],
         )
 
     def press_release_assets(self, press_release_id: int) -> list[Any]:
