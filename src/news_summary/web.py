@@ -7960,8 +7960,16 @@ def _is_unresolved_collection_failure(
     )
 
 
-def _source_summaries(store: Store, config_path: Path) -> list[dict[str, object]]:
-    sources = [source for source in load_sources(config_path) if source.enabled]
+def _source_summaries(
+    store: Store, config_path: Path, *, source_id: str | None = None
+) -> list[dict[str, object]]:
+    # 목록(대시보드·운영)은 서버가 수집하는 활성 기관만 센다. 기관 상세는 source_id로 그 기관 하나를 enabled와
+    # 상관없이 센다 — 로컬 중계 기관(enabled: false)도 원문은 같은 DB에 있다.
+    sources = [
+        source
+        for source in load_sources(config_path)
+        if (source.id == source_id if source_id is not None else source.enabled)
+    ]
     today = datetime.now(LOCAL_TZ).date()
     yesterday = today - timedelta(days=1)
     holidays = retention_holidays({today.year - 1, today.year, today.year + 1})
@@ -8171,10 +8179,12 @@ def _source_summaries(store: Store, config_path: Path) -> list[dict[str, object]
 
 
 def _source_summary_by_id(store: Store, config_path: Path, source_id: str) -> dict[str, object]:
-    for summary in _source_summaries(store, config_path):
-        if summary["id"] == source_id:
-            return summary
     source = _source_by_id(config_path, source_id)
+    for summary in _source_summaries(store, config_path, source_id=source_id):
+        if summary["id"] == source_id:
+            if source is not None and not source.enabled:
+                summary.update(_relay_source_status(store, source_id))
+            return summary
     return {
         "id": source_id,
         "name": source.name if source else source_id,
@@ -8192,6 +8202,38 @@ def _source_summary_by_id(store: Store, config_path: Path, source_id: str) -> di
         "last_status": "unknown",
         "last_checked_at": None,
         "last_message": "",
+        "failure_stage": "",
+        "failure_reason": "",
+    }
+
+
+def _relay_source_status(store: Store, source_id: str) -> dict[str, object]:
+    """서버가 수집하지 않는 기관(enabled: false — 로컬 중계 gangjin_relay.py가 수집)의 점검 상태.
+
+    중계는 source_collection_runs를 쓰지 않아 거기엔 중계 전환 전 서버의 실패 기록만 남는다(2026-12-04 도청:
+    7일 실패 378건). 그대로 쓰면 지난 서버 장애가 '연속 실패 N회 · 수집 경로 보강'으로 지금 상태처럼 보인다.
+    중계가 기관마다 남기는 목록 확인 기록(service.record_source_latest_published)의 시각을 마지막 점검으로 쓴다.
+    """
+    checked_at = None
+    try:
+        record = json.loads(store.get_app_metadata(SOURCE_LATEST_PUBLISHED_PREFIX + source_id) or "{}")
+        checked_at = record.get("checked_at") or None
+    except (ValueError, AttributeError):
+        checked_at = None
+    return {
+        "issue": "",
+        "status_label": "로컬 중계",
+        "status_level": "ok" if checked_at else "warning",
+        "status_detail": "서버 대신 로컬 PC 중계가 수집하는 기관입니다. 수집 이력의 실패 기록은 중계 전환 전 서버 기록입니다.",
+        "business_gap": None,
+        "consecutive_failures": 0,
+        "last_status": "relay",
+        "last_checked_at": checked_at,
+        "last_message": (
+            "로컬 중계가 이 기관 목록을 마지막으로 확인한 시각입니다."
+            if checked_at
+            else "로컬 중계의 이 기관 목록 확인 기록이 없습니다 — 중계가 멈췄는지 운영 화면에서 확인하세요."
+        ),
         "failure_stage": "",
         "failure_reason": "",
     }
