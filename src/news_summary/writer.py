@@ -19,6 +19,10 @@ GEMINI_SOURCE_MAX_CHARS_ENV = "NEWS_SUMMARY_GEMINI_SOURCE_MAX_CHARS"
 DEFAULT_GEMINI_SOURCE_MAX_CHARS = 2400
 MIN_GEMINI_SOURCE_MAX_CHARS = 1200
 MAX_GEMINI_SOURCE_MAX_CHARS = 6000
+# google-genai는 요청 시간 제한 기본값이 없다(HttpOptions.timeout=None). 응답이 멎으면 초안 변환이,
+# 그래서 수집 회차 전체가 끝나지 않았다(2026-12-08 운영: 완도 초안 변환에서 20분 넘게 정지).
+# 웹의 다듬기 요청도 같은 호출을 쓰므로 gunicorn --timeout 180보다 짧게 잡는다. 단위는 밀리초다.
+GEMINI_REQUEST_TIMEOUT_MS = 120_000
 logger = get_logger("writer")
 
 
@@ -201,7 +205,7 @@ def _generate_gemini_draft(
     except ModuleNotFoundError as exc:
         raise RuntimeError("Gemini 라이브러리가 설치되어 있지 않습니다.") from exc
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=GEMINI_REQUEST_TIMEOUT_MS))
     system_prompt = build_system_prompt()
     response = client.models.generate_content(
         model=model_name,
@@ -228,7 +232,7 @@ def _generate_gemini_refinement(
     except ModuleNotFoundError as exc:
         raise RuntimeError("Gemini 라이브러리가 설치되어 있지 않습니다.") from exc
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=GEMINI_REQUEST_TIMEOUT_MS))
     response = client.models.generate_content(
         model=model_name,
         contents=_refine_user_prompt(draft, instruction, current_title, current_body, current_review_note),

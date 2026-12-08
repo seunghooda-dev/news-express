@@ -495,3 +495,44 @@ def test_refine_draft_with_gemini_reports_attempted_models(monkeypatch):
         assert exc.attempted_models == ["gemini-3.1-flash-lite", "gemini-3.5-flash"]
     else:
         raise AssertionError("GeminiRefineError가 발생해야 합니다.")
+
+
+def test_gemini_requests_have_a_timeout(monkeypatch):
+    """google-genai는 기본 시간 제한이 없어 응답이 멎으면 수집 회차가 끝나지 않는다(2026-12-08 운영: 완도 초안 변환에서 20분+ 정지)."""
+    import pytest
+    from google import genai
+
+    from news_summary import writer
+
+    captured: list[dict] = []
+
+    class StopAfterClient(Exception):
+        pass
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured.append(kwargs)
+            raise StopAfterClient
+
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    item = PressRelease(
+        source_id="wando-county",
+        source_name="완도군청 보도자료",
+        region="전남",
+        title="완도군 소식",
+        url="https://www.wando.go.kr/1",
+        content="본문입니다.",
+    )
+
+    with pytest.raises(StopAfterClient):
+        writer._generate_gemini_draft(1, item, "key", "gemini-2.5-flash")
+    with pytest.raises(StopAfterClient):
+        writer._generate_gemini_refinement(
+            {"press_release_id": 1}, "다듬어 주세요", "제목", "본문", "", "key", "gemini-2.5-flash"
+        )
+
+    assert [kwargs["http_options"].timeout for kwargs in captured] == [
+        writer.GEMINI_REQUEST_TIMEOUT_MS,
+        writer.GEMINI_REQUEST_TIMEOUT_MS,
+    ]
+    assert 0 < writer.GEMINI_REQUEST_TIMEOUT_MS <= 150_000  # gunicorn --timeout 180 안에서 끝나야 다듬기 요청도 산다
