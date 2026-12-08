@@ -42,7 +42,7 @@ from .backup import backup_include_env, create_backup, restore_backup, verify_ba
 from .collectors import public_press_release_url
 from .exporter import export_approved
 from .ops_logging import configure_logging, get_logger
-from .scheduler import AUTO_COLLECT_STATUS_KEY
+from .scheduler import AUTO_COLLECT_STATUS_KEY, COLLECTOR_LEASE_KEY
 from .scheduler import (
     AUTO_BACKUP_VERIFY_STATUS_KEY,
     AUTO_COLLECTION_ANOMALY_STATUS_KEY,
@@ -757,6 +757,11 @@ def create_app() -> Flask:
         else:
             payload["auto_collector"] = "unavailable"
         if include_details:
+            if auto_collector:
+                # 같은 DB를 쓰는 수집 프로세스가 둘이었다(2026-12-07). 응답한 프로세스와 지금 수집 임대를 쥔
+                # 프로세스를 함께 보여 두 번째 프로세스가 워커·인스턴스·다른 서비스 중 무엇인지 가린다.
+                payload["auto_collector_process"] = getattr(auto_collector, "process_id", None)
+                payload["auto_collector_lease_holder"] = store.get_app_metadata(COLLECTOR_LEASE_KEY) or ""
             payload.update(_database_schema_health_payload(store))
             payload.update(_gemini_queue_health_payload(store))
             payload.update(_source_collection_health_payload(store, config_path))

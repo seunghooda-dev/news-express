@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,6 +42,12 @@ DEFAULT_AUTO_COLLECT_LIMIT = 30
 AUTO_COLLECT_ENABLED_KEY = "auto_collect_enabled"
 LAST_AUTO_COLLECT_FINISHED_AT_KEY = "last_auto_collect_finished_at"
 AUTO_COLLECT_STATUS_KEY = "auto_collect_status_snapshot"
+# 같은 DB를 쓰는 서버 프로세스가 둘이면 정시 회차·유지보수가 둘 다 돌았다(2026-12-07 실측: 곡성 18:03 두 줄).
+# 이 임대를 가진 프로세스만 수집·유지보수를 한다(docs/01-plan/features/collector-single-runner-lease.plan.md).
+COLLECTOR_LEASE_KEY = "auto_collector_lease"
+COLLECTOR_LEASE_TTL_SECONDS = 300
+COLLECTOR_LEASE_RENEW_SECONDS = 60
+COLLECTOR_LEASE_SKIPPED_MESSAGE = "다른 서버 프로세스가 수집 중이라 이번 회차는 건너뜁니다."
 STARTUP_CATCHUP_ENV = "NEWS_SUMMARY_STARTUP_CATCHUP"
 AUTO_QUEUE_DRAIN_ENV = "NEWS_SUMMARY_AUTO_QUEUE_DRAIN"
 AUTO_QUEUE_DRAIN_INTERVAL_ENV = "NEWS_SUMMARY_AUTO_QUEUE_DRAIN_INTERVAL_SECONDS"
@@ -170,6 +178,9 @@ class AutoCollector:
         self._run_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._next_maintenance_at: datetime | None = None
+        self._lease_token = uuid.uuid4().hex[:8]
+        self._lease_stop: threading.Event | None = None
+        self._lease_renewer: threading.Thread | None = None
         source_count = self._enabled_source_count()
         self._status = AutoCollectorStatus(
             enabled=enabled,
@@ -243,7 +254,18 @@ class AutoCollector:
             return ["자동 수집이 이미 실행 중입니다."]
 
         try:
-            return self._execute_once(collect_limit=collect_limit, draft_limit=draft_limit, label=label)
+            if not self._acquire_collector_lease():
+                logger.warning("collector run skipped another process holds lease label=%s", label)
+                # 회차를 맡은 다른 프로세스의 완료 시각을 따라가야 이 프로세스의 상태 화면이 '지연'으로 보이지 않는다.
+                finished_elsewhere = self.store.get_app_metadata(LAST_AUTO_COLLECT_FINISHED_AT_KEY)
+                with self._state_lock:
+                    if finished_elsewhere and finished_elsewhere > (self._status.last_auto_finished_at or ""):
+                        self._status.last_auto_finished_at = finished_elsewhere
+                return [COLLECTOR_LEASE_SKIPPED_MESSAGE]
+            try:
+                return self._execute_once(collect_limit=collect_limit, draft_limit=draft_limit, label=label)
+            finally:
+                self._release_collector_lease()
         finally:
             self._run_lock.release()
 
@@ -255,6 +277,10 @@ class AutoCollector:
     ) -> bool:
         if not self._run_lock.acquire(blocking=False):
             logger.info("async collector run skipped already running label=%s", label)
+            return False
+        if not self._acquire_collector_lease():
+            self._run_lock.release()
+            logger.warning("async collector run skipped another process holds lease label=%s", label)
             return False
 
         thread = threading.Thread(
@@ -270,7 +296,58 @@ class AutoCollector:
         try:
             self._execute_once(collect_limit=collect_limit, draft_limit=draft_limit, label=label)
         finally:
-            self._run_lock.release()
+            try:
+                self._release_collector_lease()
+            finally:
+                self._run_lock.release()
+
+    @property
+    def process_id(self) -> str:
+        # PID는 매번 다시 읽는다 — 워커를 fork하면 객체는 복사돼도 PID가 달라 서로 다른 주인으로 구별된다.
+        return f"{socket.gethostname()}:{os.getpid()}:{self._lease_token}"
+
+    def _acquire_collector_lease(self) -> bool:
+        """다른 서버 프로세스가 수집·유지보수 중이 아니면 임대를 잡고 True. 잡는 동안 보조 스레드가 갱신한다."""
+        owner = self.process_id
+        try:
+            acquired = self.store.try_acquire_lease(COLLECTOR_LEASE_KEY, owner, COLLECTOR_LEASE_TTL_SECONDS)
+        except Exception:  # noqa: BLE001 - 임대 확인 실패로 회차를 통째로 빠뜨리지 않는다.
+            logger.exception("collector lease acquire failed — running without lease")
+            return True
+        if not acquired:
+            return False
+        stop = threading.Event()
+        renewer = threading.Thread(
+            target=self._renew_collector_lease,
+            args=(owner, stop),
+            name="news-summary-collector-lease",
+            daemon=True,
+        )
+        self._lease_stop, self._lease_renewer = stop, renewer
+        renewer.start()
+        return True
+
+    def _renew_collector_lease(self, owner: str, stop: threading.Event) -> None:
+        while not stop.wait(COLLECTOR_LEASE_RENEW_SECONDS):
+            try:
+                if not self.store.try_acquire_lease(COLLECTOR_LEASE_KEY, owner, COLLECTOR_LEASE_TTL_SECONDS):
+                    logger.warning("collector lease lost owner=%s", owner)
+            except Exception:  # noqa: BLE001 - 갱신 한 번 실패는 TTL 안에서 다음 갱신이 메운다.
+                logger.exception("collector lease renew failed owner=%s", owner)
+
+    def _release_collector_lease(self) -> None:
+        stop, renewer = self._lease_stop, self._lease_renewer
+        self._lease_stop = self._lease_renewer = None
+        if stop is None:
+            return
+        stop.set()
+        if renewer is not None:
+            # 갱신이 반납 뒤에 끝나면 임대를 다시 잡아 버린다 — 진행 중인 갱신이 끝나길 기다린다.
+            renewer.join(timeout=30)
+        try:
+            self.store.release_lease(COLLECTOR_LEASE_KEY, self.process_id)
+        except Exception:  # noqa: BLE001 - 못 반납해도 TTL이 지나면 다른 프로세스가 이어받는다.
+            logger.exception("collector lease release failed")
 
     def _execute_once(
         self,
@@ -505,6 +582,9 @@ class AutoCollector:
             logger.info("auto maintenance skipped collector busy")
             return
         try:
+            if not self._acquire_collector_lease():
+                logger.info("auto maintenance skipped another process holds lease")
+                return
             try:
                 self._execute_maintenance_once(now)
             except Exception as exc:  # noqa: BLE001 - maintenance failures must not stop the collector thread.
@@ -514,6 +594,8 @@ class AutoCollector:
                     if not self._status.running:
                         self._status.progress_message = "자동 유지보수 재시도 대기 중"
                 self._persist_status_snapshot()
+            finally:
+                self._release_collector_lease()
         finally:
             self._run_lock.release()
 

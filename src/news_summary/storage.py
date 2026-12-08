@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -846,6 +846,37 @@ class Store:
         cache = getattr(self._local, "app_metadata_cache", None)
         if cache is not None:
             cache[key] = value
+
+    def try_acquire_lease(self, key: str, owner: str, ttl_seconds: int) -> bool:
+        """같은 DB를 쓰는 여러 프로세스 중 한 곳만 작업하도록 app_metadata 행 하나를 임대한다.
+
+        비어 있거나(반납됨) 내 것이거나(갱신) 마지막 갱신이 ttl_seconds보다 오래된(주인이 죽음) 임대만
+        가져온다. 조건부 upsert 한 문장이라 두 프로세스가 동시에 시도해도 하나만 성공한다.
+        """
+        now = datetime.now(timezone.utc)
+        stale_before = (now - timedelta(seconds=ttl_seconds)).isoformat(timespec="microseconds")
+        with self.connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO app_metadata (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                WHERE app_metadata.value = excluded.value
+                    OR app_metadata.value = ''
+                    OR app_metadata.updated_at < ?
+                """,
+                (key, owner, now.isoformat(timespec="microseconds"), stale_before),
+            )
+            return cursor.rowcount == 1
+
+    def release_lease(self, key: str, owner: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE app_metadata SET value = '', updated_at = ? WHERE key = ? AND value = ?",
+                (datetime.now(timezone.utc).isoformat(timespec="microseconds"), key, owner),
+            )
 
     def sync_source_metadata(self, sources: list[Source]) -> None:
         if not sources:

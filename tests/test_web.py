@@ -7084,6 +7084,28 @@ def test_healthz_details_can_be_explicitly_public_for_external_monitoring(monkey
     assert payload["database_schema_missing_indexes"] == []
 
 
+def test_healthz_details_shows_which_process_holds_the_collector_lease(monkeypatch):
+    """두 번째 수집 프로세스의 정체(워커·인스턴스·다른 서비스)를 운영 화면 밖에서 가릴 수 있어야 한다."""
+    db_path = Path(f"data/.test_healthz_collector_lease_{uuid4().hex}.sqlite").resolve()
+    monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
+
+    from news_summary.scheduler import COLLECTOR_LEASE_KEY, COLLECTOR_LEASE_TTL_SECONDS, AutoCollector
+    from news_summary.storage import Store
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = True
+    store = Store(db_path)
+    collector = AutoCollector(store, Path("unused.yaml"), enabled=False)
+    app.config["AUTO_COLLECTOR"] = collector
+    assert store.try_acquire_lease(COLLECTOR_LEASE_KEY, "other-host:7:abcd", COLLECTOR_LEASE_TTL_SECONDS)
+
+    payload = app.test_client().get("/healthz/details").get_json()
+
+    assert payload["auto_collector_process"] == collector.process_id
+    assert payload["auto_collector_lease_holder"] == "other-host:7:abcd"
+
+
 def test_healthz_details_warns_when_database_index_is_missing(monkeypatch):
     db_path = Path(f"data/.test_healthz_missing_index_{uuid4().hex}.sqlite").resolve()
     monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
