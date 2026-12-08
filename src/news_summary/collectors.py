@@ -87,6 +87,8 @@ PREVIEW_SKIP_TOKENS = ("filepreview", "preview", "미리보기")
 # 새올(eminwon) 계열 게시판의 첨부 내려받기 폼 필드와 자바스크립트 호출 형태.
 EMINWON_DOWNLOAD_FIELDS = ("user_file_nm", "sys_file_nm", "file_path")
 GO_DOWNLOAD_CALL_PATTERN = re.compile(r"goDownLoad\(\s*'(.*?)'\s*,\s*'(.*?)'\s*,\s*'(.*?)'\s*\)", re.DOTALL)
+# 상세를 한 건도 못 받은 채 연달아 이만큼 실패하면 접속 장애로 보고 그 기관 수집을 멈춘다.
+DETAIL_OUTAGE_GIVE_UP_AFTER = 3
 STORED_FILE_QUERY_PATTERN = re.compile(r"(?:^|&)[a-z_]*file[a-z_]*=", re.IGNORECASE)
 logger = get_logger("collectors")
 
@@ -394,6 +396,10 @@ def collect_html_board(source: Source, limit: int = 10) -> list[PressRelease]:
 
         releases = []
         seen_urls = set()
+        # 목록은 받았는데 상세를 한 건도 못 받으면 구조 변경이 아니라 접속 장애다(2026-12 해남).
+        detail_error: httpx.HTTPError | None = None
+        detail_fetched = 0
+        detail_failures_in_a_row = 0
         for row in rows:
             if len(releases) >= limit:
                 break
@@ -428,12 +434,24 @@ def collect_html_board(source: Source, limit: int = 10) -> list[PressRelease]:
                     detail_url,
                     exc,
                 )
+                detail_error = exc
+                detail_failures_in_a_row += 1
+                if detail_fetched == 0 and detail_failures_in_a_row >= DETAIL_OUTAGE_GIVE_UP_AFTER:
+                    # 상세 서버가 죽었으면 남은 행을 다 두드리지 않는다(행마다 접속 시간 초과가 쌓인다).
+                    break
                 continue
+            detail_fetched += 1
+            detail_failures_in_a_row = 0
             detail_soup = BeautifulSoup(detail_response.text, "html.parser")
             detail_text = _clean_text(detail_soup.get_text(" "))
             content = _extract_detail_content(detail_soup, selectors)
             if not content:
                 continue
+            if selectors.get("detail_title"):
+                # 목록 제목이 '...'로 잘리는 게시판(장성)은 상세의 전체 제목을 쓴다.
+                detail_title_node = detail_soup.select_one(str(selectors["detail_title"]))
+                detail_title = _clean_title(detail_title_node.get_text(" ")) if detail_title_node else ""
+                title = detail_title or title
 
             date_node = row.select_one(selectors.get("published_at", "")) if selectors.get("published_at") else None
             row_text = _clean_text(row.get_text(" ")) if isinstance(row, Tag) else ""
@@ -461,6 +479,12 @@ def collect_html_board(source: Source, limit: int = 10) -> list[PressRelease]:
             if release:
                 releases.append(release)
         if not releases:
+            if detail_error is not None and detail_fetched == 0:
+                # 마지막 네트워크 오류를 그대로 올려 목록 접속 실패와 같은 분류·일시 장애 재검증 경로를 탄다.
+                logger.warning(
+                    "every detail fetch failed source_id=%s source_name=%s error=%s", source.id, source.name, detail_error
+                )
+                raise detail_error
             raise CollectionError(f"{source.name} 수집 결과 0건입니다. 게시판 구조 또는 본문 선택자 변경 가능성")
     return releases
 
@@ -966,6 +990,10 @@ def _is_decorative_image(img: Tag, image_url: str = "") -> bool:
         " ".join(str(item) for item in img.get("class", [])),
         str(img.get("id") or ""),
     ]
+    if _serves_stored_file(image_url):
+        # 첨부 식별자(atchFileId 등)로 받는 이미지는 게시글 첨부다. 조상 클래스는 보지 않는다 — 구례는 보도사진을
+        # 본문 안 div.popup 확대 슬라이더에 넣어, 'popup' 단서로 사진이 모두 버려졌다(2026-12-08).
+        return image_asset_looks_decorative(*parts)
     for ancestor in img.parents:
         if not isinstance(ancestor, Tag) or ancestor.name in {"html", "body"}:
             break

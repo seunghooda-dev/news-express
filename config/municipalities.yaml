@@ -176,8 +176,10 @@ sources:
     include_url_contains:
       - "/www/govt/news/release/press"
       - "mode=view"
+    # 2026-12-08 게시판 표 안 링크만 잡는다. 인쇄 도구(?print=true...mode=view)·하단 배너(/www/support/banner)도
+    # mode=view·idx를 달고 있어 회차마다 게시판 밖 링크 4개를 상세 요청했다.
     selectors:
-      link: "a[href*='mode=view'][href*='idx=']"
+      link: "table.board_basic a[href*='mode=view'][href*='idx=']"
       title_attr: "title"
       content: *common_content
 
@@ -492,8 +494,14 @@ sources:
     list_url: "https://www.jangseong.go.kr/home/www/news/jangseong/bodo"
     include_url_contains:
       - "/bodo/show/"
+    # 2026-12-08 목록 행 단위로 읽어 게시일은 목록 td.list_reg_date, 제목은 상세 h3.title_en(전체 제목)을 쓴다.
+    # 목록 제목은 '...'로 잘려(운영 13건 중 7건) 원문 제목이 잘린 채 저장됐고, 게시일은 본문 첫 날짜에서 읽혔다.
     selectors:
-      link: "a[href*='/bodo/show/']"
+      item: "table tbody tr"
+      title: "td.list_title a[href*='/bodo/show/']"
+      link: "td.list_title a[href*='/bodo/show/']"
+      published_at: "td.list_reg_date"
+      detail_title: "div.show_info h3.title_en"
       content: *common_content
 
   - id: wando-county

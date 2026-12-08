@@ -2,8 +2,10 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 import httpx
+import pytest
 
 from news_summary.collectors import (
+    CollectionError,
     _canonical_url,
     _extract_labeled_date,
     _extract_detail_content,
@@ -14,6 +16,11 @@ from news_summary.collectors import (
     public_press_release_url,
 )
 from news_summary.models import Source
+from news_summary.service import (
+    _should_retry_transient_collection_failure,
+    classify_collection_failure,
+    is_transient_site_failure,
+)
 from news_summary.settings import load_sources
 
 
@@ -1277,3 +1284,255 @@ def test_gurye_config_collects_main_list_only_with_list_dates(monkeypatch):
         ("84789", "2026-11-27"),
     ]
     assert not any(url.endswith(("84736", "84728")) for url in requested)
+
+
+def test_gurye_photo_inside_popup_slider_is_kept_as_press_photo(monkeypatch):
+    # 구례 상세는 보도사진을 본문 안 div.popup > ul.popup_slide(확대 슬라이더)에 넣는다. 조상 클래스 'popup'이
+    # 장식 이미지 단서로 잡혀 12/01~07 구례 사진이 0장이었다. 첨부 식별자(atchFileId)로 받는 이미지는 실제 첨부라
+    # 조상 클래스로 버리지 않는다. 같은 슬라이더의 고정 버튼 아이콘은 계속 버린다.
+    source = next(s for s in load_sources(Path("config/municipalities.yaml")) if s.id == "gurye-county")
+    view = "/board/view.do?bbsId=BBS_0000000000000300&pageIndex=1&menuNo=115004006000&nttId="
+    list_html = f"""
+    <div class="board_photo"><ul>
+      <li><a href="{view}84789"><div class="txt"><span class="tit">구례군, 전기안전토털서비스 실시</span>
+          <span class="date">2026-11-27</span></div></a></li>
+    </ul></div>
+    """
+    detail_html = (
+        "<div class='board_view'><h3>구례군, 전기안전토털서비스 실시</h3>"
+        "<ul class='write_info'><li><strong>작성일</strong> : 2026-12-03</li></ul>"
+        "<div class='board_con'><div class='popup'><ul class='popup_slide slide_web'>"
+        "<img alt='' src='/board/getImage.do;gurye.go.kr=852C175C8D2E?atchFileId=FILE_000000000094266&amp;fileSn=0'>"
+        "</ul><div class='popup_btn'><a class='prev' href='#none'>이전</a>"
+        "<img src='/images/homepage/www/kr/main/icon_popup_play.png' alt='재생'></div></div>"
+        "구례군은 지난 26일 한국전기안전공사와 함께 3개 마을 주민을 대상으로 전기안전토털서비스를 추진했다고 밝혔다. "
+        "이번 사업은 전기안전 취약가구의 안전사고 예방을 위해 마련됐으며 직원 등 총 30명이 참여했다.</div></div>"
+    )
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, text):
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            return FakeResponse(list_html if "list.do" in url else detail_html)
+
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", FakeClient)
+
+    items = collect_html_board(source, limit=30)
+
+    assert len(items) == 1
+    images = [asset for asset in items[0].assets if asset.is_image]
+    assert [asset.url for asset in images] == [
+        "https://www.gurye.go.kr/board/getImage.do?atchFileId=FILE_000000000094266&fileSn=0"
+    ]
+
+
+class _HtmlResponse:
+    status_code = 200
+
+    def __init__(self, text):
+        self.text = text
+
+    def raise_for_status(self):
+        return None
+
+
+def _fake_board_client(monkeypatch, pages, requested):
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            requested.append(url)
+            for key, text in pages.items():
+                if key in url:
+                    return _HtmlResponse(text)
+            raise AssertionError(f"unexpected request {url}")
+
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", FakeClient)
+
+
+def test_jangseong_config_uses_list_dates_and_full_detail_titles(monkeypatch):
+    # 장성 목록 제목은 '...'로 잘려 원문 제목이 잘린 채 저장됐다(2026-12-08 운영 13건 중 7건). 게시일은 목록
+    # td.list_reg_date가 아니라 본문 첫 날짜에서 읽혀, 본문이 다른 날짜로 시작하면 틀어질 수 있었다.
+    source = next(s for s in load_sources(Path("config/municipalities.yaml")) if s.id == "jangseong-county")
+    show = "/home/www/news/jangseong/bodo/show/"
+    list_html = f"""
+    <table><tbody>
+      <tr><td class="list_idx">7,462</td><td class="list_title"><img alt="사진파일" src="/images/board/icon_image.gif">
+        <a class="" href="{show}87520?page=1&amp;search=&amp;keyword=">장성군, 농어촌기본소득 미선정… 아쉬움 딛고 다시 ...</a></td>
+        <td class="list_department">기획실</td><td class="list_reg_date">2026-12-07</td><td class="list_visit">520</td></tr>
+    </tbody></table>
+    """
+    detail_html = (
+        "<div id='content'><div class='show_info'><h3 class='title_en'>장성군, 농어촌기본소득 미선정… 아쉬움 딛고 다시 뛴다</h3>"
+        "<p>사업계획 전반 재점검</p></div>"
+        "<div class='codeView02'>2026년 12월 3일 농림축산식품부가 발표한 농어촌기본소득 시범사업 선정 결과에 장성이 포함되지 않은 데 "
+        "대한 입장을 밝혔다. 김한종 장성군수는 군민의 기대에 부응하지 못한 데 대해 송구함과 아쉬움을 전한다고 말했다.</div></div>"
+    )
+    requested: list[str] = []
+    _fake_board_client(monkeypatch, {"bodo/show/87520": detail_html, "/bodo": list_html}, requested)
+
+    items = collect_html_board(source, limit=30)
+
+    assert [(item.title, item.published_at[:10]) for item in items] == [
+        ("장성군, 농어촌기본소득 미선정… 아쉬움 딛고 다시 뛴다", "2026-12-07")
+    ]
+
+
+def test_yeosu_config_reads_only_the_board_table_links(monkeypatch):
+    # 여수 링크 선택자가 인쇄 도구(?print=true...mode=view)와 하단 배너(/www/support/banner?...mode=view)까지 잡아
+    # 회차마다 게시판 밖 링크 4개를 상세 요청했다. 게시판 표(table.board_basic) 안 링크만 받는다.
+    source = next(s for s in load_sources(Path("config/municipalities.yaml")) if s.id == "yeosu-city")
+    press = "/www/govt/news/release/press"
+    list_html = f"""
+    <li class="tools_print"><div class="util_box"><ul>
+      <li class="print"><a href="?print=true&page=1&mode=view&idx=543614" title="인쇄하기 새 창으로 열림">인쇄</a></li>
+      <li class="make_image"><a href="{press}/screen_print.jpg?mode=view&idx=543614" title="이미지 파일 새 창으로 열림">이미지</a></li>
+    </ul></div></li>
+    <table class="board_basic"><tbody>
+      <tr><td class="align_left"><a href="{press}?idx=585698&mode=view" title="여수시, 오동도 관리권 방향 시민 의견 듣는다">여수시, 오동도 관리권 방향 시민 의견 듣는다</a></td><td>2026-12-08</td></tr>
+    </tbody></table>
+    <div class="banner_list"><div class="swiper-slide"><a href="/www/support/banner?idx=142685&mode=view" title="여성긴급전화">여성긴급..</a></div></div>
+    """
+    detail_html = (
+        "<div class='board_view'><p>작성일 : 2026-12-08</p>여수시는 오동도 관리권 이관 방향에 대해 시민 의견을 듣는 토론회를 연다고 밝혔다. "
+        "시는 토론회에서 나온 의견을 정리해 관리 방향을 정하는 데 반영할 계획이다.</div>"
+    )
+    requested: list[str] = []
+    _fake_board_client(monkeypatch, {"idx=585698": detail_html, press: list_html}, requested)
+
+    items = collect_html_board(source, limit=30)
+
+    assert [item.title for item in items] == ["여수시, 오동도 관리권 방향 시민 의견 듣는다"]
+    assert requested[1:] == ["https://www.yeosu.go.kr/www/govt/news/release/press?idx=585698&mode=view"]
+
+
+def _detail_outage_source() -> Source:
+    return Source(
+        id="haenam-test",
+        name="해남군청 보도자료",
+        region="전남 해남",
+        type="html_board",
+        list_url="https://example.com/list",
+        include_url_contains=["/view/"],
+        selectors={"link": "a[href]", "content": ["main"]},
+    )
+
+
+def _detail_outage_list(count: int) -> str:
+    return "".join(f"<a href='https://example.com/view/{n}'>해남군 {n}번째 사업 추진</a>" for n in range(1, count + 1))
+
+
+def test_collect_html_board_reports_network_failure_when_every_detail_fetch_fails(monkeypatch):
+    # 해남(2026-12): 목록은 열렸는데 상세가 전부 접속 실패 → '수집 결과 0건'이 '사이트 구조 변경'으로 잘못 올라갔고
+    # 일시 장애 재검증도 타지 않았다. 마지막 네트워크 오류를 그대로 올려 목록 접속 실패와 같은 분류를 탄다.
+    monkeypatch.setattr("news_summary.collectors.time.sleep", lambda seconds: None)
+    detail_calls: list[str] = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            if "list" in url:
+                return _HtmlResponse(_detail_outage_list(2))
+            detail_calls.append(url)
+            raise httpx.ConnectTimeout("TLS 연결 시간 초과")
+
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", FakeClient)
+
+    with pytest.raises(httpx.ConnectTimeout) as excinfo:
+        collect_html_board(_detail_outage_source(), limit=2)
+
+    assert {url.rsplit("/", 1)[-1] for url in detail_calls} == {"1", "2"}
+    stage, reason = classify_collection_failure(excinfo.value)
+    assert stage == "외부 사이트 응답 지연"
+    assert is_transient_site_failure(stage, reason)
+    assert _should_retry_transient_collection_failure(stage, reason)
+
+
+def test_collect_html_board_stops_after_three_straight_detail_failures_with_nothing_fetched(monkeypatch):
+    # 상세 서버가 죽었으면 목록 30행을 다 두드리지 않는다(행마다 접속 시간 초과 ×2 → 회차가 수십 분 늘어난다).
+    monkeypatch.setattr("news_summary.collectors.time.sleep", lambda seconds: None)
+    detail_calls: list[str] = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            if "list" in url:
+                return _HtmlResponse(_detail_outage_list(6))
+            detail_calls.append(url)
+            raise httpx.ConnectError("All connection attempts failed")
+
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", FakeClient)
+
+    with pytest.raises(httpx.ConnectError):
+        collect_html_board(_detail_outage_source(), limit=30)
+
+    assert len({url.rsplit("/", 1)[-1] for url in detail_calls}) == 3
+
+
+def test_collect_html_board_keeps_structure_failure_when_a_fetched_detail_has_no_body(monkeypatch):
+    # 경계: 상세를 한 건이라도 받았는데 본문이 없으면 여전히 구조 변경이다.
+    monkeypatch.setattr("news_summary.collectors.time.sleep", lambda seconds: None)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            if "list" in url:
+                return _HtmlResponse(_detail_outage_list(2))
+            if url.endswith("/1"):
+                raise httpx.ConnectTimeout("TLS 연결 시간 초과")
+            return _HtmlResponse("<div class='renamed-body'>본문 선택자가 바뀌었다.</div>")
+
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", FakeClient)
+
+    with pytest.raises(CollectionError) as excinfo:
+        collect_html_board(_detail_outage_source(), limit=2)
+
+    assert "수집 결과 0건" in str(excinfo.value)
+    assert classify_collection_failure(excinfo.value)[0] == "사이트 구조 변경"
