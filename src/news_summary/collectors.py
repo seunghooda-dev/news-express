@@ -89,6 +89,8 @@ EMINWON_DOWNLOAD_FIELDS = ("user_file_nm", "sys_file_nm", "file_path")
 GO_DOWNLOAD_CALL_PATTERN = re.compile(r"goDownLoad\(\s*'(.*?)'\s*,\s*'(.*?)'\s*,\s*'(.*?)'\s*\)", re.DOTALL)
 # 상세를 한 건도 못 받은 채 연달아 이만큼 실패하면 접속 장애로 보고 그 기관 수집을 멈춘다.
 DETAIL_OUTAGE_GIVE_UP_AFTER = 3
+# 목록에 후보 링크가 하나도 없을 때 다시 받기 전 기다리는 시간(초). 한 번만 다시 받는다.
+EMPTY_LIST_REFETCH_SECONDS = 3
 STORED_FILE_QUERY_PATTERN = re.compile(r"(?:^|&)[a-z_]*file[a-z_]*=", re.IGNORECASE)
 logger = get_logger("collectors")
 
@@ -392,7 +394,20 @@ def collect_html_board(source: Source, limit: int = 10) -> list[PressRelease]:
         soup = BeautifulSoup(list_response.text, "html.parser")
         rows = _candidate_rows(soup, selectors)
         if not rows:
-            raise CollectionError(f"{source.name} 목록에서 보도자료 후보를 찾지 못했습니다. 사이트 구조 변경 가능성")
+            # 서버에만 가끔 링크 없는 200 목록이 와 '구조 변경'으로 기록됐다. 같은 설정으로 9분 뒤 재검증은
+            # 정상이었다(2026-12-09 곡성 15:02→15:11, 신안 7일 13건). 잠시 뒤 목록을 한 번만 더 받아 본다.
+            time.sleep(EMPTY_LIST_REFETCH_SECONDS)
+            list_response = _get_with_retries(client, source.list_url, source=source, request_label="list")
+            list_response.raise_for_status()
+            soup = BeautifulSoup(list_response.text, "html.parser")
+            rows = _candidate_rows(soup, selectors)
+        if not rows:
+            # 무엇이 왔는지 남겨야 다음 실패 때 원인(차단·점검 안내·실제 개편)을 가를 수 있다.
+            page_title = soup.title.get_text(" ", strip=True)[:60] if soup.title else ""
+            raise CollectionError(
+                f"{source.name} 목록에서 보도자료 후보를 찾지 못했습니다. 사이트 구조 변경 가능성"
+                f" (목록 응답 {len(list_response.text)}자 · 제목 '{page_title}')"
+            )
 
         releases = []
         seen_urls = set()

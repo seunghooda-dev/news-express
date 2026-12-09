@@ -1536,3 +1536,79 @@ def test_collect_html_board_keeps_structure_failure_when_a_fetched_detail_has_no
 
     assert "수집 결과 0건" in str(excinfo.value)
     assert classify_collection_failure(excinfo.value)[0] == "사이트 구조 변경"
+
+
+def _empty_list_client(monkeypatch, list_pages, requested):
+    # 목록 응답을 차례로 돌려주는 가짜 클라이언트. 상세는 언제나 정상 본문을 준다.
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            requested.append(url)
+            if "list" in url:
+                return _HtmlResponse(list_pages[min(len([u for u in requested if "list" in u]), len(list_pages)) - 1])
+            return _HtmlResponse(
+                "<main>곡성군은 겨울철 한파에 대비해 취약계층 난방비 지원을 확대한다고 밝혔다. "
+                "곡성군은 읍면 행정복지센터와 함께 대상 가구를 직접 찾아가 신청을 돕고 지원 일정을 안내할 계획이라고 설명했다.</main>"
+            )
+
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", FakeClient)
+
+
+def _empty_list_source() -> Source:
+    return Source(
+        id="gokseong-test",
+        name="곡성군청 보도자료",
+        region="전남 곡성",
+        type="html_board",
+        list_url="https://example.com/list",
+        include_url_contains=["/view/"],
+        selectors={"link": "a[href*='/view/']", "content": ["main"]},
+    )
+
+
+def test_collect_html_board_refetches_list_once_when_it_has_no_candidates(monkeypatch):
+    # 서버에만 가끔 링크 없는 200 목록(오류·차단 안내)이 와 '사이트 구조 변경'으로 기록됐다.
+    # 같은 설정으로 9분 뒤 재검증은 정상이었다(2026-12-09 곡성 15:02→15:11, 신안 7일 13건). 목록을 한 번 더 받아 본다.
+    sleeps: list[float] = []
+    monkeypatch.setattr("news_summary.collectors.time.sleep", sleeps.append)
+    requested: list[str] = []
+    _empty_list_client(
+        monkeypatch,
+        [
+            "<html><head><title>서비스 점검 안내</title></head><body>잠시 후 다시 이용해 주세요.</body></html>",
+            "<a href='https://example.com/view/1'>곡성군, 취약계층 난방비 지원 확대</a>",
+        ],
+        requested,
+    )
+
+    items = collect_html_board(_empty_list_source(), limit=5)
+
+    assert [item.title for item in items] == ["곡성군, 취약계층 난방비 지원 확대"]
+    assert [url for url in requested if "list" in url] == ["https://example.com/list"] * 2
+    assert sleeps and all(0 < seconds <= 5 for seconds in sleeps)
+
+
+def test_collect_html_board_reports_what_the_empty_list_page_was(monkeypatch):
+    # 두 번 다 비면 지금처럼 구조 변경으로 올리되, 다음에 원인을 확정할 수 있게 응답 모양을 메시지에 남긴다.
+    monkeypatch.setattr("news_summary.collectors.time.sleep", lambda seconds: None)
+    requested: list[str] = []
+    blocked = "<html><head><title>접근이 차단되었습니다</title></head><body>요청을 처리할 수 없습니다.</body></html>"
+    _empty_list_client(monkeypatch, [blocked, blocked], requested)
+
+    with pytest.raises(CollectionError) as caught:
+        collect_html_board(_empty_list_source(), limit=5)
+
+    message = str(caught.value)
+    assert "목록에서 보도자료 후보를 찾지 못했습니다. 사이트 구조 변경 가능성" in message
+    assert "접근이 차단되었습니다" in message
+    assert f"{len(blocked)}자" in message
+    assert [url for url in requested if "list" in url] == ["https://example.com/list"] * 2
+    assert classify_collection_failure(caught.value)[0] == "사이트 구조 변경"

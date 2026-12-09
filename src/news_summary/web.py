@@ -5597,7 +5597,7 @@ def _operations_health_report(
     retry_success_rows = [
         row
         for row in recent_rows
-        if str(row["status"]) == "ok" and "자동 재검증 통과" in str(row["message"] or "")
+        if str(row["status"]) == "ok" and "재검증 통과" in str(row["message"] or "")  # 두 복구 문구 공통
     ]
     stage_counts = Counter(str(row["failure_stage"] or "수집 실패") for row in failure_rows)
     top_failure_stages = [
@@ -8566,7 +8566,7 @@ def _source_collection_history(store: Store, source_id: str, limit: int = 6) -> 
             WHERE source_id = ?
               AND checked_at >= ?
               AND status = 'ok'
-              AND message LIKE '%자동 재검증 통과%'
+              AND message LIKE '%재검증 통과%'
             """,
             (source_id, since),
         ).fetchone()
@@ -8580,7 +8580,9 @@ def _source_collection_history(store: Store, source_id: str, limit: int = 6) -> 
             row["failure_reason"],
             message,
         )
-        if status == "ok" and "자동 재검증 통과" in message:
+        # 복구 성공 문구는 둘이다 — 일시 장애 'N차 자동 재검증 통과'(service.py)와 실패 기관 '자동 복구 재검증 통과'
+        # (scheduler.py). 공통 부분 '재검증 통과'로 본다(2026-12-09 곡성 복구가 '정상'·'자동 복구 0건'으로 보였다).
+        if status == "ok" and "재검증 통과" in message:
             status_label = "자동 복구"
             badge_class = "badge-gemini"
         elif status == "ok":
