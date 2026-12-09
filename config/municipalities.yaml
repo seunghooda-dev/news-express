@@ -330,7 +330,12 @@ sources:
   - id: hwasun-county
     name: 화순군청 화순포커스
     region: 전남광주통합특별시 화순
-    enabled: true
+    # 2026-12-09 자동 수집에서 제외한다. 서버(싱가포르)의 목록 요청이 최근 7일 내내 HTTP 400
+    # Bad Request였다(실패 501건·복구 0건, 보관 원문 0건). 이 PC(한국 IP)에서는 같은 설정으로
+    # 5건이 4.7초에 수집되므로 장성과 같은 서버 출구 IP 차단이다. 로컬 PC 중계가 대신 채운다
+    # (C:\Users\seung\news-express-gangjin-relay, docs/01-plan/features/hwasun-relay-and-parallel-relay.plan.md).
+    # 서버 차단이 풀리면 enabled: true로 되돌리고 중계 SOURCE_IDS에서 뺀다.
+    enabled: false
     type: html_board
     list_url: "https://www.hwasun.go.kr/gallery.do?S=S01&M=020101000000&b_code=0000000001"
     include_url_contains:
