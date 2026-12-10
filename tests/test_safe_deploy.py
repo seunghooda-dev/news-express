@@ -32,7 +32,8 @@ def deploy(monkeypatch, tmp_path):
     state = {"push_code": 0, "message": "fix: 평범한 커밋", "hook": lambda url: _Response(200)}
 
     monkeypatch.setattr(sys, "argv", ["safe_deploy.py"])
-    monkeypatch.setattr(module, "collector_state", lambda: (None, "정상"))
+    monkeypatch.setattr(module, "collector_state", lambda: (None, "정상", "2026-12-10T11:09:29+00:00"))
+    monkeypatch.setattr(module, "current_hour_run_pending", lambda last_finished_at: False)
     monkeypatch.setattr(module, "minutes_to_next_hour", lambda: 40)
     monkeypatch.setattr(module, "ENV_PATH", tmp_path / ".env")
     monkeypatch.setattr(module, "head_message", lambda ref: state["message"])
@@ -133,10 +134,52 @@ def test_hook_network_error_returns_3_without_leaking_the_url(deploy, monkeypatc
 def test_round_guard_still_refuses_before_any_push_or_hook(deploy, monkeypatch):
     module, calls, _state = deploy
     monkeypatch.setenv("RENDER_DEPLOY_HOOK_URL", HOOK_URL)
-    monkeypatch.setattr(module, "collector_state", lambda: (5, "정상"))
+    monkeypatch.setattr(module, "collector_state", lambda: (5, "정상", ""))
     monkeypatch.setattr(sys, "argv", ["safe_deploy.py", "--wait-minutes", "0"])
 
     assert module.main() == 1
 
     assert calls["push"] == []
     assert calls["hook"] == []
+
+
+def test_current_hour_run_pending_right_after_the_hour():
+    # 2026-12-10 21:00:0x에 safe_deploy가 '정각까지 59분'으로 바로 푸시해 막 시작한 21시 회차를 끊었다.
+    # 정각 직후에는 회차가 healthz에 아직 안 잡힐 수 있어, 이번 시각 회차가 끝난 기록이 없으면 기다린다.
+    module = _load_module()
+    from datetime import datetime, timezone
+
+    def at(hour, minute, second=0):
+        return datetime(2026, 12, 10, hour, minute, second, tzinfo=timezone.utc)
+
+    last_run = "2026-12-10T11:09:29.599394+00:00"  # 20시 회차(한국 시간)가 20:09에 끝났다
+    assert module.current_hour_run_pending(last_run, now=at(12, 0, 5)) is True
+    assert module.current_hour_run_pending(last_run, now=at(12, 19, 59)) is True
+    assert module.current_hour_run_pending(last_run, now=at(12, 20)) is False  # 그 뒤는 run_minutes가 지킨다
+    assert module.current_hour_run_pending("2026-12-10T12:09:00+00:00", now=at(12, 10)) is False
+    assert module.current_hour_run_pending("", now=at(12, 3)) is True
+    assert module.current_hour_run_pending("", now=at(12, 30)) is False
+
+
+def test_waits_for_this_hours_run_before_pushing(deploy, monkeypatch, capsys):
+    module, calls, _state = deploy
+    pending = iter([True, True, False])
+    monkeypatch.setattr(module, "current_hour_run_pending", lambda last_finished_at: next(pending))
+    sleeps = []
+    monkeypatch.setattr(module.time, "sleep", sleeps.append)
+
+    assert module.main() == 0
+
+    assert len(sleeps) == 2
+    assert calls["push"] == [["git", "push", "origin", "HEAD"]]
+    assert "이번 시각 회차" in capsys.readouterr().out
+
+
+def test_refuses_when_this_hours_run_never_finishes_within_the_wait(deploy, monkeypatch):
+    module, calls, _state = deploy
+    monkeypatch.setattr(module, "current_hour_run_pending", lambda last_finished_at: True)
+    monkeypatch.setattr(sys, "argv", ["safe_deploy.py", "--wait-minutes", "0"])
+
+    assert module.main() == 1
+
+    assert calls["push"] == []

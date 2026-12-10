@@ -13,6 +13,10 @@ import httpx
 
 HEALTH_URL = "https://news-express-1.onrender.com/healthz"
 POLL_SECONDS = 30
+# 정각 뒤 이 시간(분) 안에는 이번 시각 회차가 끝난 기록이 있어야 푸시한다. 정각 직후엔 회차가 healthz에
+# 아직 안 잡힐 수 있다(2026-12-10 21:00:0x에 '정각까지 59분'으로 바로 푸시해 막 시작한 회차를 끊었다).
+# 회차는 보통 10분 안팎이고, 그 뒤 긴 회차는 run_minutes가 지킨다.
+HOUR_START_GUARD_MINUTES = 20
 
 # Render가 GitHub 푸시를 못 알아챌 때(2026-11 실측: 푸시 두 건에 배포 기록이 아예 없었다)를 위한
 # 보완 경로. 이 값이 있으면 푸시 직후 Render 배포 훅을 직접 부른다. URL에 비밀 키가 들어 있으니
@@ -57,9 +61,28 @@ def trigger_deploy_hook(url: str, message: str) -> int:
     return 0
 
 
-def collector_state() -> tuple[object, str]:
+def collector_state() -> tuple[object, str, str]:
     payload = httpx.get(HEALTH_URL, timeout=20).json()
-    return payload.get("auto_collector_run_minutes"), str(payload.get("service_status_label") or "")
+    return (
+        payload.get("auto_collector_run_minutes"),
+        str(payload.get("service_status_label") or ""),
+        str(payload.get("last_auto_finished_at") or ""),
+    )
+
+
+def current_hour_run_pending(last_finished_at: str, now: datetime | None = None) -> bool:
+    """정각 뒤 HOUR_START_GUARD_MINUTES 안인데 이번 시각 회차가 끝난 기록이 없으면 True."""
+    now = now or datetime.now(timezone.utc)
+    if now.minute >= HOUR_START_GUARD_MINUTES:
+        return False
+    hour_start = now.replace(minute=0, second=0, microsecond=0)
+    try:
+        finished = datetime.fromisoformat(last_finished_at)
+    except ValueError:
+        return True
+    if finished.tzinfo is None:
+        finished = finished.replace(tzinfo=timezone.utc)
+    return finished < hour_start
 
 
 def minutes_to_next_hour() -> int:
@@ -91,7 +114,7 @@ def main() -> int:
     deadline = time.monotonic() + args.wait_minutes * 60
     while True:
         try:
-            run_minutes, status = collector_state()
+            run_minutes, status, last_finished_at = collector_state()
         except Exception as exc:  # noqa: BLE001 - 상태를 못 읽으면 배포를 미룬다.
             print(f"상태 확인 실패({type(exc).__name__}) — 배포하지 않습니다.", file=sys.stderr)
             return 2
@@ -107,6 +130,15 @@ def main() -> int:
                 )
                 return 1
             print(f"정각까지 {minutes_to_next_hour()}분 — 회차를 덮치지 않도록 기다립니다.")
+            time.sleep(POLL_SECONDS)
+            continue
+
+        if run_minutes is None and current_hour_run_pending(last_finished_at):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print("이번 시각 회차가 끝난 기록이 아직 없습니다 — 배포를 거절합니다.", file=sys.stderr)
+                return 1
+            print("이번 시각 회차가 끝난 기록이 아직 없습니다 — 회차를 끊지 않도록 기다립니다.")
             time.sleep(POLL_SECONDS)
             continue
 
