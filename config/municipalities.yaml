@@ -390,9 +390,8 @@ sources:
     # 남은 수단은 중계 경유(Cloudflare Worker 또는 한국 VPS)뿐이라 미해결로 둔다.
     # 서버가 매시간 재시도하므로 상대 정책이 바뀌면 자동으로 살아난다.
     list_url: "https://www.gangjin.go.kr/www/government/news/press"
-    fallback_urls:
-      - "https://www.gangjin.go.kr/www/government/press"
-      - "http://www.gangjin.go.kr/www/ijwok1@"
+    # 2026-12-10 대체 주소 두 개(/www/government/press, /www/ijwok1@)를 뺐다. 앞은 404, 뒤는 200으로 357자짜리
+    # '404. 존재하지 않는 페이지' 안내를 준다. 본 주소가 잠깐 막히면 이리로 넘어가 접속 장애가 '구조 변경'으로 둔갑했다.
     include_url_contains:
       - "/www/government/press"
       - "/www/government/news/press"
