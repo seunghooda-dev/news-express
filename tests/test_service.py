@@ -2620,3 +2620,77 @@ def test_real_gemini_quota_error_starts_cooldown_and_stops_drafting(monkeypatch,
     assert gemini_cooldown_until(store) is not None
     assert any("초안 생성을 다시 시도" in message for message in messages)
     assert len(store.pending_press_releases(5)) == 3
+
+
+def test_daily_gemini_quota_is_named_in_queue_messages_and_cooldown(monkeypatch, tmp_path):
+    # 일일 한도로 막히면 대기 안내·쿨다운 사유·실패 기록에 그 사실과 초기화 시각 안내가 남아야 한다(2026-12-11).
+    from google.genai import errors
+
+    store = Store(tmp_path / "daily-quota.sqlite")
+    store.init_db()
+    release_id = store.add_press_release(
+        PressRelease(
+            source_id="sample",
+            source_name="테스트 군청",
+            region="전남",
+            title="테스트 군, 새 사업 추진",
+            url="https://example.com/press/daily-quota",
+            content="테스트 군은 새 사업을 추진한다고 밝혔다. 신청은 다음 달부터 가능하다.",
+            published_at="2026-12-10",
+        )
+    )
+
+    def daily(item_id, press_release, api_key, model_name):
+        raise errors.ClientError(
+            429,
+            {
+                "error": {
+                    "code": 429,
+                    "message": "You exceeded your current quota.",
+                    "status": "RESOURCE_EXHAUSTED",
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                            "violations": [
+                                {
+                                    "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                                    "quotaValue": "20",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            },
+        )
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("news_summary.writer._generate_gemini_draft", daily)
+
+    messages = draft_pending_releases(store, limit=5, require_gemini=True)
+
+    held = next(message for message in messages if "초안 생성 대기" in message)
+    assert "일일 한도" in held
+    assert "오후 4~5시" in held
+    assert gemini_cooldown_until(store) is not None
+    assert store.get_app_metadata("gemini_cooldown_reason") == "Gemini 일일 한도 소진"
+    with store.connect() as conn:
+        failure = conn.execute(
+            "SELECT message FROM draft_generation_failures WHERE press_release_id = ?", (release_id,)
+        ).fetchone()
+    assert "GenerateRequestsPerDayPerProjectPerModel-FreeTier" in failure[0]
+
+
+def test_maintenance_poll_does_not_oversleep_when_due_in_under_a_second(monkeypatch, tmp_path):
+    # 2026-12-11: 남은 시간을 int로 내려 0.x초 일찍 깨면 '아직 아님'으로 건너뛰고, 그다음 대기를 기본 600초로 잡았다.
+    # Gemini 쿨다운이 06:11에 풀렸는데 대기열 처리는 06:21에야 돌았다(15분 주기도 실제로는 약 25분).
+    store = Store(tmp_path / "poll.sqlite")
+    store.init_db()
+    collector = AutoCollector(store, Path("unused.yaml"), enabled=True, require_gemini=True)
+    monkeypatch.setenv("NEWS_SUMMARY_AUTO_QUEUE_DRAIN_INTERVAL_SECONDS", "900")
+    monkeypatch.setenv("NEWS_SUMMARY_AUTO_RECOVERY_INTERVAL_SECONDS", "900")
+
+    collector._next_maintenance_at = datetime.now(timezone.utc) + timedelta(milliseconds=400)
+    assert collector._maintenance_poll_seconds() == 1
+
+    collector._next_maintenance_at = datetime.now(timezone.utc) + timedelta(seconds=305.5)
+    assert collector._maintenance_poll_seconds() == 306

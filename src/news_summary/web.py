@@ -1991,6 +1991,8 @@ def create_app() -> Flask:
                     f"Gemini 처리 재개 예정: {format_datetime_label(cooldown_until.isoformat())} "
                     "이후 다듬기를 다시 시도할 수 있습니다."
                 )
+                if exc.quota_detail:
+                    flash(f"한도 종류: {exc.quota_detail}")
                 if suffix:
                     flash(f"시도한 모델: {models}")
             else:

@@ -579,3 +579,113 @@ def test_gemini_errors_flag_quota_without_relying_on_message_text(monkeypatch):
         assert exc.quota is True
     else:
         raise AssertionError("GeminiRefineError가 발생해야 합니다.")
+
+
+def _gemini_quota_client_error(quota_id: str, quota_value: str = "20"):
+    # google-genai 2.4.0이 429 응답을 받으면 만드는 예외 그대로 — str(exc)에 응답 JSON이 들어간다.
+    from google.genai import errors
+
+    return errors.ClientError(
+        429,
+        {
+            "error": {
+                "code": 429,
+                "message": "You exceeded your current quota, please check your plan and billing details.",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                                "quotaId": quota_id,
+                                "quotaDimensions": {"location": "global", "model": "gemini-3.5-flash"},
+                                "quotaValue": quota_value,
+                            }
+                        ],
+                    },
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "28s"},
+                ],
+            }
+        },
+    )
+
+
+def _quota_item() -> PressRelease:
+    return PressRelease(
+        source_id="sample",
+        source_name="테스트 군청",
+        region="전남",
+        title="테스트 군, 새 사업 추진",
+        url="https://example.com/press/quota-kind",
+        content="테스트 군은 새 사업을 추진한다고 밝혔다. 신청은 다음 달부터 가능하다.",
+    )
+
+
+def test_gemini_daily_quota_is_named_in_the_error(monkeypatch):
+    # 2026-12-10 18:26부터 열두 시간 넘게 429가 이어졌는데 안내는 '처리 가능 시간이 지나면'뿐이라 일일 한도인지
+    # 분당 한도인지 알 수 없었다. 429 본문의 quotaId로 한도 종류를 드러낸다.
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def daily(*args, **kwargs):
+        raise _gemini_quota_client_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+
+    monkeypatch.setattr("news_summary.writer._generate_gemini_draft", daily)
+    try:
+        generate_draft(1, _quota_item(), require_gemini=True)
+    except GeminiDraftError as exc:
+        assert exc.quota is True
+        assert exc.daily_quota is True
+        assert "무료 등급 일일 한도" in exc.quota_detail
+        assert "GenerateRequestsPerDayPerProjectPerModel-FreeTier" in str(exc)
+        assert "20" in exc.quota_detail
+    else:
+        raise AssertionError("GeminiDraftError가 발생해야 합니다.")
+
+    monkeypatch.setattr("news_summary.writer._generate_gemini_refinement", daily)
+    try:
+        refine_draft_with_gemini({"press_release_id": 1}, "다듬어 주세요", "제목", "본문", "")
+    except GeminiRefineError as exc:
+        assert exc.daily_quota is True
+        assert "일일 한도" in exc.quota_detail
+    else:
+        raise AssertionError("GeminiRefineError가 발생해야 합니다.")
+
+
+def test_gemini_per_minute_quota_is_not_daily(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def per_minute(*args, **kwargs):
+        raise _gemini_quota_client_error("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "15")
+
+    monkeypatch.setattr("news_summary.writer._generate_gemini_draft", per_minute)
+    try:
+        generate_draft(1, _quota_item(), require_gemini=True)
+    except GeminiDraftError as exc:
+        assert exc.quota is True
+        assert exc.daily_quota is False
+        assert "분당 한도" in exc.quota_detail
+    else:
+        raise AssertionError("GeminiDraftError가 발생해야 합니다.")
+
+
+def test_gemini_daily_quota_needs_every_model_blocked_daily(monkeypatch):
+    # 한 모델이 과부하(503)로 실패했다면 일일 한도 때문이라고 단정하지 않는다.
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def mixed(item_id, press_release, api_key, model_name):
+        if model_name == "gemini-3.5-flash":
+            raise RuntimeError("503 UNAVAILABLE model overloaded")
+        raise _gemini_quota_client_error("GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+
+    monkeypatch.setattr("news_summary.writer._generate_gemini_draft", mixed)
+    monkeypatch.setattr(
+        "news_summary.writer._gemini_draft_model_candidates",
+        lambda item, model: ["gemini-3.5-flash", "gemini-3.1-flash-lite"],
+    )
+    try:
+        generate_draft(1, _quota_item(), require_gemini=True)
+    except GeminiDraftError as exc:
+        assert exc.daily_quota is False
+    else:
+        raise AssertionError("GeminiDraftError가 발생해야 합니다.")

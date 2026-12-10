@@ -916,7 +916,10 @@ def _draft_rows(
                 exc,
             )
             if is_quota_error:
-                cooldown_until = mark_gemini_cooldown(store, reason="자동 초안 생성 재개 대기")
+                # 대기 시간은 그대로 30분이다. 일일 한도여도 초기화 시각까지 걸면 수동 다듬기까지 최대 11시간 막히고,
+                # 결제를 올려도 앞당겨 풀 방법이 없다. 사유에만 한도 종류를 남긴다.
+                reason = "Gemini 일일 한도 소진" if exc.daily_quota else "자동 초안 생성 재개 대기"
+                cooldown_until = mark_gemini_cooldown(store, reason=reason)
                 next_retry_at = cooldown_until.isoformat()
                 messages.append(gemini_cooldown_message(cooldown_until))
                 logger.warning("gemini cooldown started until=%s", cooldown_until.isoformat())
@@ -1026,8 +1029,16 @@ def gemini_cooldown_message(cooldown_until: datetime) -> str:
 
 
 def _gemini_error_display_message(exc: Exception, *, quota: bool) -> str:
+    if quota and getattr(exc, "daily_quota", False):
+        # 일일 요청 한도(RPD)는 미국 태평양 시간 자정에 초기화된다(ai.google.dev/gemini-api/docs/rate-limits).
+        return (
+            f"Gemini 일일 한도를 모두 썼습니다({exc.quota_detail}). 한도는 한국 시간 오후 4~5시"
+            "(미국 태평양 자정)에 초기화되고, 그 전엔 30분마다 한 건씩 다시 확인합니다."
+        )
     if quota:
-        return "Gemini 처리 가능 시간이 지나면 자동으로 다시 시도합니다."
+        detail = getattr(exc, "quota_detail", "")
+        suffix = f" ({detail})" if detail else ""
+        return f"Gemini 처리 가능 시간이 지나면 자동으로 다시 시도합니다.{suffix}"
     return str(exc)
 
 

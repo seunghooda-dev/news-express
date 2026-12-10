@@ -79,21 +79,43 @@ GEMINI_SOURCE_NOISE_TOKENS = (
 
 
 class GeminiRefineError(RuntimeError):
-    def __init__(self, message: str, attempted_models: list[str] | None = None, *, quota: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        attempted_models: list[str] | None = None,
+        *,
+        quota: bool = False,
+        daily_quota: bool = False,
+        quota_detail: str = "",
+    ) -> None:
         super().__init__(message)
         self.attempted_models = attempted_models or []
         # 한도 초과(429) 여부. 사용자용 안내 문장(_summarize_gemini_error)은 바뀔 수 있어, 받는 쪽은 문구가 아니라
         # 이 값으로 대기(쿨다운)를 건다 — 2026-07-09 문구 변경 뒤 다섯 달 동안 한도 초과가 감지되지 않았다.
         self.quota = quota
+        # 시도한 모든 모델이 일일 한도(RPD)로 막혔는지, 그리고 429 본문에서 읽은 한도 종류 안내.
+        self.daily_quota = daily_quota
+        self.quota_detail = quota_detail
 
 
 class GeminiDraftError(RuntimeError):
-    def __init__(self, message: str, attempted_models: list[str] | None = None, *, quota: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        attempted_models: list[str] | None = None,
+        *,
+        quota: bool = False,
+        daily_quota: bool = False,
+        quota_detail: str = "",
+    ) -> None:
         super().__init__(message)
         self.attempted_models = attempted_models or []
         # 한도 초과(429) 여부. 사용자용 안내 문장(_summarize_gemini_error)은 바뀔 수 있어, 받는 쪽은 문구가 아니라
         # 이 값으로 대기(쿨다운)를 건다 — 2026-07-09 문구 변경 뒤 다섯 달 동안 한도 초과가 감지되지 않았다.
         self.quota = quota
+        # 시도한 모든 모델이 일일 한도(RPD)로 막혔는지, 그리고 429 본문에서 읽은 한도 종류 안내.
+        self.daily_quota = daily_quota
+        self.quota_detail = quota_detail
 
 
 def generate_draft(
@@ -107,12 +129,14 @@ def generate_draft(
         last_error: Exception | None = None
         gemini_models = _gemini_draft_model_candidates(item, model)
         attempted: list[str] = []
+        errors: list[Exception] = []
         for gemini_model in gemini_models:
             attempted.append(gemini_model)
             try:
                 return _generate_gemini_draft(item_id, item, gemini_api_key, gemini_model)
             except Exception as exc:  # noqa: BLE001 - try the next configured Gemini model.
                 last_error = exc
+                errors.append(exc)
                 logger.warning(
                     "gemini draft model failed press_release_id=%s model=%s error_type=%s error=%s",
                     item_id,
@@ -124,9 +148,7 @@ def generate_draft(
                     break
                 continue
         if require_gemini:
-            raise GeminiDraftError(
-                _summarize_gemini_error(last_error), attempted, quota=_is_gemini_quota_error(last_error)
-            )
+            raise _gemini_failure(GeminiDraftError, errors, attempted)
         failed_model = attempted[0] if attempted else gemini_models[0]
         error_name = type(last_error).__name__ if last_error else "UnknownError"
         return _fallback_draft(item_id, item, f"{failed_model}:gemini-error:{error_name}")
@@ -172,7 +194,7 @@ def refine_draft_with_gemini(
     if not gemini_api_key:
         raise RuntimeError("Gemini API 키가 설정되어 있지 않습니다.")
     attempted = []
-    last_error: Exception | None = None
+    errors: list[Exception] = []
     gemini_models = _gemini_refine_model_candidates(model)
     for gemini_model in gemini_models:
         attempted.append(gemini_model)
@@ -187,7 +209,7 @@ def refine_draft_with_gemini(
                 gemini_model,
             )
         except Exception as exc:  # noqa: BLE001 - try the next configured Gemini model.
-            last_error = exc
+            errors.append(exc)
             logger.warning(
                 "gemini refine model failed press_release_id=%s model=%s error_type=%s error=%s",
                 _draft_value(draft, "press_release_id"),
@@ -198,7 +220,7 @@ def refine_draft_with_gemini(
             if _is_gemini_quota_error(exc) and gemini_model == gemini_models[-1]:
                 break
             continue
-    raise GeminiRefineError(_summarize_gemini_error(last_error), attempted, quota=_is_gemini_quota_error(last_error))
+    raise _gemini_failure(GeminiRefineError, errors, attempted)
 
 
 def _generate_gemini_draft(
@@ -444,6 +466,41 @@ def _is_gemini_quota_error(exc: Exception | None) -> bool:
     message = str(exc)
     lowered = message.lower()
     return "429" in message or "resource_exhausted" in lowered or "quota" in lowered
+
+
+def _gemini_quota_detail(exc: Exception | None) -> str:
+    """429 본문(google-genai APIError의 str에 응답 JSON이 들어 있다)의 quotaId·quotaValue로 한도 종류를 적는다.
+
+    예: '무료 등급 일일 한도 · GenerateRequestsPerDayPerProjectPerModel-FreeTier · 20'. 읽을 게 없으면 ''.
+    """
+    if not _is_gemini_quota_error(exc):
+        return ""
+    text = str(exc)
+    quota_id = re.search(r"quotaId['\"]?\s*:\s*['\"]([\w.-]+)", text)
+    if not quota_id:
+        return ""
+    kind = "일일 한도" if "PerDay" in text else "분당 한도" if "PerMinute" in text else "한도"
+    tier = "무료 등급 " if "FreeTier" in text else ""
+    value = re.search(r"quotaValue['\"]?\s*:\s*['\"]?(\d+)", text)
+    parts = [f"{tier}{kind}", quota_id.group(1)] + ([value.group(1)] if value else [])
+    return " · ".join(parts)
+
+
+def _gemini_failure(error_class: type, errors: list[Exception], attempted: list[str]) -> Exception:
+    last_error = errors[-1] if errors else None
+    detail = _gemini_quota_detail(last_error)
+    # 한 모델이라도 과부하·다른 오류였다면 일일 한도 탓으로 단정하지 않는다.
+    daily = bool(errors) and all("일일 한도" in _gemini_quota_detail(error) for error in errors)
+    message = _summarize_gemini_error(last_error)
+    if detail:
+        message = f"{message} ({detail})"
+    return error_class(
+        message,
+        attempted,
+        quota=_is_gemini_quota_error(last_error),
+        daily_quota=daily,
+        quota_detail=detail,
+    )
 
 
 def build_system_prompt() -> str:

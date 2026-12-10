@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import threading
@@ -571,7 +572,8 @@ class AutoCollector:
     def _maintenance_poll_seconds(self) -> int:
         base_seconds = max(60, min(_auto_queue_drain_interval_seconds(), _auto_recovery_interval_seconds(), 600))
         if self._next_maintenance_at:
-            remaining = int((self._next_maintenance_at - datetime.now(timezone.utc)).total_seconds())
+            # 내림(int)하면 0.x초 일찍 깨 '아직 아님'으로 건너뛰고, 그다음엔 남은 시간이 0이라 기본 600초를 더 잤다.
+            remaining = math.ceil((self._next_maintenance_at - datetime.now(timezone.utc)).total_seconds())
             if remaining > 0:
                 return max(1, min(base_seconds, remaining))
         return base_seconds
