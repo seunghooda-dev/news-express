@@ -79,15 +79,21 @@ GEMINI_SOURCE_NOISE_TOKENS = (
 
 
 class GeminiRefineError(RuntimeError):
-    def __init__(self, message: str, attempted_models: list[str] | None = None) -> None:
+    def __init__(self, message: str, attempted_models: list[str] | None = None, *, quota: bool = False) -> None:
         super().__init__(message)
         self.attempted_models = attempted_models or []
+        # 한도 초과(429) 여부. 사용자용 안내 문장(_summarize_gemini_error)은 바뀔 수 있어, 받는 쪽은 문구가 아니라
+        # 이 값으로 대기(쿨다운)를 건다 — 2026-07-09 문구 변경 뒤 다섯 달 동안 한도 초과가 감지되지 않았다.
+        self.quota = quota
 
 
 class GeminiDraftError(RuntimeError):
-    def __init__(self, message: str, attempted_models: list[str] | None = None) -> None:
+    def __init__(self, message: str, attempted_models: list[str] | None = None, *, quota: bool = False) -> None:
         super().__init__(message)
         self.attempted_models = attempted_models or []
+        # 한도 초과(429) 여부. 사용자용 안내 문장(_summarize_gemini_error)은 바뀔 수 있어, 받는 쪽은 문구가 아니라
+        # 이 값으로 대기(쿨다운)를 건다 — 2026-07-09 문구 변경 뒤 다섯 달 동안 한도 초과가 감지되지 않았다.
+        self.quota = quota
 
 
 def generate_draft(
@@ -118,7 +124,9 @@ def generate_draft(
                     break
                 continue
         if require_gemini:
-            raise GeminiDraftError(_summarize_gemini_error(last_error), attempted)
+            raise GeminiDraftError(
+                _summarize_gemini_error(last_error), attempted, quota=_is_gemini_quota_error(last_error)
+            )
         failed_model = attempted[0] if attempted else gemini_models[0]
         error_name = type(last_error).__name__ if last_error else "UnknownError"
         return _fallback_draft(item_id, item, f"{failed_model}:gemini-error:{error_name}")
@@ -190,7 +198,7 @@ def refine_draft_with_gemini(
             if _is_gemini_quota_error(exc) and gemini_model == gemini_models[-1]:
                 break
             continue
-    raise GeminiRefineError(_summarize_gemini_error(last_error), attempted)
+    raise GeminiRefineError(_summarize_gemini_error(last_error), attempted, quota=_is_gemini_quota_error(last_error))
 
 
 def _generate_gemini_draft(

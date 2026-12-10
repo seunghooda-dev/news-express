@@ -2584,3 +2584,39 @@ def test_collect_and_draft_cycle_reports_the_gemini_cooldown_once_not_per_source
 
     assert messages.count(gemini_cooldown_message(until)) == 1
     assert events == ["collect:s1", "collect:s2", "collect:s3"]
+
+
+def test_real_gemini_quota_error_starts_cooldown_and_stops_drafting(monkeypatch, tmp_path):
+    # 작성기(writer)가 429를 '처리 가능 시간이 지나면 다시 시도합니다…' 안내 문장으로 바꿔 넘기면서(2026-07-09 3284230)
+    # 이 판정이 찾는 '429'·'quota'·'요청 한도'가 사라졌다. 그래서 대기가 걸리지 않고 남은 원문마다 모델 2개씩
+    # 계속 두드렸다(2026-12-10 18:26 한 번에 19건 실패, 쿨다운 없음). 가짜 오류 문구가 아니라 실제 작성기를 거친다.
+    store = Store(tmp_path / "quota.sqlite")
+    store.init_db()
+    for index in range(3):
+        store.add_press_release(
+            PressRelease(
+                source_id="sample",
+                source_name="테스트 군청",
+                region="전남",
+                title=f"테스트 군, 새 사업 추진 {index}",
+                url=f"https://example.com/press/real-quota-{index}",
+                content="테스트 군은 새 사업을 추진한다고 밝혔다. 신청은 다음 달부터 가능하다.",
+                published_at="2026-12-10",
+            )
+        )
+    calls = []
+
+    def always_quota(item_id, press_release, api_key, model_name):
+        calls.append((item_id, model_name))
+        raise RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("news_summary.writer._generate_gemini_draft", always_quota)
+    monkeypatch.setattr("news_summary.service.DEFAULT_GEMINI_COOLDOWN_SECONDS", 60)
+
+    messages = draft_pending_releases(store, limit=5, require_gemini=True)
+
+    assert len({item_id for item_id, _model in calls}) == 1  # 첫 원문에서 멈춘다
+    assert gemini_cooldown_until(store) is not None
+    assert any("초안 생성을 다시 시도" in message for message in messages)
+    assert len(store.pending_press_releases(5)) == 3

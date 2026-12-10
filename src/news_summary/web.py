@@ -1985,7 +1985,7 @@ def create_app() -> Flask:
             models = ", ".join(exc.attempted_models)
             suffix = f" 시도한 모델: {models}" if models else ""
             logger.warning("gemini refine failed draft_id=%s models=%s error=%s", draft_id, models, exc)
-            if _is_gemini_quota_message(str(exc)):
+            if exc.quota or _is_gemini_quota_message(str(exc)):
                 cooldown_until = mark_gemini_cooldown(store, reason="수동 다듬기 재개 대기")
                 flash(
                     f"Gemini 처리 재개 예정: {format_datetime_label(cooldown_until.isoformat())} "

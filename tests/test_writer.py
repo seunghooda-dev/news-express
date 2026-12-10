@@ -536,3 +536,46 @@ def test_gemini_requests_have_a_timeout(monkeypatch):
         writer.GEMINI_REQUEST_TIMEOUT_MS,
     ]
     assert 0 < writer.GEMINI_REQUEST_TIMEOUT_MS <= 150_000  # gunicorn --timeout 180 안에서 끝나야 다듬기 요청도 산다
+
+
+def test_gemini_errors_flag_quota_without_relying_on_message_text(monkeypatch):
+    # 안내 문장(사용자용)은 바뀔 수 있다. 한도 초과 여부는 예외의 quota 속성으로 넘긴다(2026-12-10).
+    item = PressRelease(
+        source_id="sample",
+        source_name="테스트 군청",
+        region="전남",
+        title="테스트 군, 새 사업 추진",
+        url="https://example.com/press/quota-flag",
+        content="테스트 군은 새 사업을 추진한다고 밝혔다. 신청은 다음 달부터 가능하다.",
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def quota(*args, **kwargs):
+        raise RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded")
+
+    def overloaded(*args, **kwargs):
+        raise RuntimeError("503 UNAVAILABLE model overloaded")
+
+    monkeypatch.setattr("news_summary.writer._generate_gemini_draft", quota)
+    try:
+        generate_draft(1, item, require_gemini=True)
+    except GeminiDraftError as exc:
+        assert exc.quota is True
+    else:
+        raise AssertionError("GeminiDraftError가 발생해야 합니다.")
+
+    monkeypatch.setattr("news_summary.writer._generate_gemini_draft", overloaded)
+    try:
+        generate_draft(1, item, require_gemini=True)
+    except GeminiDraftError as exc:
+        assert exc.quota is False
+    else:
+        raise AssertionError("GeminiDraftError가 발생해야 합니다.")
+
+    monkeypatch.setattr("news_summary.writer._generate_gemini_refinement", quota)
+    try:
+        refine_draft_with_gemini({"press_release_id": 1}, "다듬어 주세요", "제목", "본문", "")
+    except GeminiRefineError as exc:
+        assert exc.quota is True
+    else:
+        raise AssertionError("GeminiRefineError가 발생해야 합니다.")

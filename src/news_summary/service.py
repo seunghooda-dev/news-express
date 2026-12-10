@@ -902,7 +902,7 @@ def _draft_rows(
         except GeminiDraftError as exc:
             models = ", ".join(exc.attempted_models)
             suffix = f" 시도한 모델: {models}" if models else ""
-            is_quota_error = _is_gemini_quota_message(str(exc))
+            is_quota_error = exc.quota or _is_gemini_quota_message(str(exc))
             display_error = _gemini_error_display_message(exc, quota=is_quota_error)
             messages.append(f"{row['source_name']} 초안 생성 대기: {display_error}{suffix}")
             next_retry_at = (
