@@ -214,9 +214,12 @@ class AutoCollector:
             return False
         if self._thread and self._thread.is_alive():
             return False
+        first_start = self._thread is None  # wsgi는 첫 요청에서 처음 띄운다 — 재시작 경고가 아니다.
         self.start()
         restarted = bool(self._thread and self._thread.is_alive())
-        if restarted:
+        if restarted and first_start:
+            logger.info("auto collector worker started on first request")
+        elif restarted:
             logger.warning("auto collector worker restarted by health check")
         return restarted
 
