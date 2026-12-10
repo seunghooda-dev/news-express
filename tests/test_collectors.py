@@ -559,6 +559,8 @@ def test_public_press_release_url_rewrites_jeonnam_governor_detail_url():
 
 def test_collect_json_board_maps_nested_items(monkeypatch):
     class FakeResponse:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
@@ -1612,3 +1614,59 @@ def test_collect_html_board_reports_what_the_empty_list_page_was(monkeypatch):
     assert f"{len(blocked)}자" in message
     assert [url for url in requested if "list" in url] == ["https://example.com/list"] * 2
     assert classify_collection_failure(caught.value)[0] == "사이트 구조 변경"
+
+
+def test_collect_json_board_retries_a_dropped_list_request(monkeypatch):
+    # 담양(json_board)은 7일에 10번 '사이트 접속' 실패가 났고 매번 몇 분 뒤 재검증에서 통과했다. html_board는
+    # 목록 요청을 _get_with_retries로 다시 시도하는데 json_board만 한 번 요청하고 끝냈다(2026-12-11).
+    class FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"items": [{"id": 7, "title": "담양군, 새 사업 추진", "content": "담양군은 새 사업을 추진한다고 밝혔다. 군은 주민 편의를 높이기 위해 다음 달부터 신청 접수를 시작하고, 관련 기관과 현장 점검을 이어갈 계획이라고 밝혔다. 군은 읍면 행정복지센터에서도 신청을 받고, 자세한 내용은 군 누리집에 안내한다.", "date": "2026-12-10"}]}
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url, params=None):
+            calls.append((url, params))
+            if len(calls) == 1:
+                raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+            return FakeResponse()
+
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", FakeClient)
+    monkeypatch.setattr("news_summary.collectors.time.sleep", lambda seconds: None)
+    source = Source(
+        id="json-retry",
+        name="JSON 게시판",
+        region="전남",
+        type="json_board",
+        list_url="https://example.go.kr/api",
+        base_url="https://example.go.kr",
+        selectors={
+            "params": {"boardId": "BBS_SAMPLE"},
+            "items_path": "items",
+            "title_field": "title",
+            "content_field": "content",
+            "published_at_field": "date",
+            "url_template": "/board/detail?id={id}",
+        },
+    )
+
+    items = collect_json_board(source)
+
+    assert len(calls) == 2
+    assert calls[1] == ("https://example.go.kr/api", {"boardId": "BBS_SAMPLE"})
+    assert [item.title for item in items] == ["담양군, 새 사업 추진"]

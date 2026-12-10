@@ -255,7 +255,8 @@ def collect_json_board(source: Source, limit: int = 10) -> list[PressRelease]:
         follow_redirects=True,
         verify=source.verify_ssl,
     ) as client:
-        response = client.get(source.list_url, params=params)
+        # 담양: 7일에 10번 연결이 끊겼고 매번 몇 분 뒤 재검증에서 통과했다 — html_board처럼 다시 시도한다.
+        response = _get_with_retries(client, source.list_url, source=source, request_label="list", params=params)
         response.raise_for_status()
         data = response.json()
 
@@ -510,11 +511,12 @@ def _get_with_retries(
     source: Source,
     request_label: str,
     attempts: int = 3,
+    params: dict | None = None,
 ) -> httpx.Response:
     last_error: httpx.HTTPError | None = None
     for attempt in range(1, attempts + 1):
         try:
-            response = client.get(url)
+            response = client.get(url, params=params) if params else client.get(url)
             if response.status_code >= 500 and attempt < attempts:
                 logger.warning(
                     "http retry source_id=%s source_name=%s label=%s attempt=%s status=%s url=%s",
