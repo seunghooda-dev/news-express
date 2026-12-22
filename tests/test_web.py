@@ -11626,3 +11626,37 @@ def test_article_lists_and_details_do_not_show_the_gemini_lite_badge(monkeypatch
         detail = client.get(path).data.decode("utf-8")
         assert rule_markup in detail, path
         assert lite_markup not in detail, path
+
+
+def test_relay_heartbeat_warns_when_a_relayed_source_keeps_failing(monkeypatch):
+    # 2026-12-17 영광 누리집 개편 뒤 중계가 닷새 동안 영광을 매시간 실패했는데, heartbeat가 프로세스 생존만
+    # 적어 서버는 내내 '로컬 중계 정상'이었다. 중계가 남기는 기관별 연속 실패 회차로 경고한다.
+    now = datetime(2026, 12, 22, 10, 30, tzinfo=timezone.utc)
+    heartbeat = {
+        "updated_at": (now - timedelta(minutes=27)).isoformat(),
+        "host": "HSH",
+        "failure_streaks": {"yeonggwang-county": 112, "gurye-county": 2},
+    }
+    web_module, store = _relay_heartbeat_store(monkeypatch, ["영광", "구례"], heartbeat)
+
+    payload = web_module._relay_heartbeat_health_payload(store, Path("unused.yaml"), now=now)
+
+    assert payload["relay_status"] == "warning"
+    assert "영광 112회" in payload["relay_message"]
+    assert "구례" not in payload["relay_message"]  # 2회는 아직 일시 장애로 본다
+    assert payload["relay_failing_sources"] == [{"source_id": "yeonggwang-county", "label": "영광", "streak": 112}]
+
+
+def test_relay_heartbeat_stays_ok_for_short_failure_streaks(monkeypatch):
+    now = datetime(2026, 12, 22, 10, 30, tzinfo=timezone.utc)
+    heartbeat = {
+        "updated_at": (now - timedelta(minutes=27)).isoformat(),
+        "host": "HSH",
+        "failure_streaks": {"yeonggwang-county": 2},
+    }
+    web_module, store = _relay_heartbeat_store(monkeypatch, ["영광"], heartbeat)
+
+    payload = web_module._relay_heartbeat_health_payload(store, Path("unused.yaml"), now=now)
+
+    assert payload["relay_status"] == "ok"
+    assert payload["relay_failing_sources"] == []

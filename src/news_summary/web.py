@@ -4825,6 +4825,8 @@ OPERATIONS_SNAPSHOT_FRESHNESS_KEYS = (
 RELAY_HEARTBEAT_KEY = "relay_heartbeat"
 # 중계는 매시 정각에 돈다. 3회(3시간) 연속 기록이 없으면 멈춘 것으로 본다.
 RELAY_STALE_MINUTES = 180
+# 중계는 돌지만 한 기관이 이만큼 연속 회차(시간) 실패하면 경고한다. 1~2회는 일시 장애로 본다.
+RELAY_SOURCE_FAILURE_STREAK_WARN = 3
 
 
 def _queue_has_pending(store: Store) -> bool:
@@ -4926,6 +4928,20 @@ def _relay_heartbeat_health_payload(
         status = "ok"
         message = f"로컬 중계 정상 — {age_minutes}분 전 실행{host_text}"
 
+    # heartbeat는 프로세스 생존만 말한다. 영광 누리집 개편(2026-12-17) 뒤 중계가 닷새 동안 영광을 매시간
+    # 실패했는데도 '정상'이었다. 중계가 남기는 기관별 연속 실패 회차(failure_streaks)를 함께 본다.
+    streaks = report.get("failure_streaks") if isinstance(report.get("failure_streaks"), dict) else {}
+    source_labels = dict(REQUIRED_SOURCE_COVERAGE)
+    failing_sources = [
+        {"source_id": str(source_id), "label": source_labels.get(str(source_id), str(source_id)), "streak": int(streak)}
+        for source_id, streak in streaks.items()
+        if isinstance(streak, int) and streak >= RELAY_SOURCE_FAILURE_STREAK_WARN
+    ]
+    if status == "ok" and failing_sources:
+        failing_text = "·".join(f"{item['label']} {item['streak']}회" for item in failing_sources)
+        status = "warning"
+        message = f"로컬 중계는 돌지만 연속 실패하는 기관이 있습니다 — {failing_text} 연속 실패{host_text}"
+
     return {
         "relay_status": status,
         "relay_message": message,
@@ -4933,6 +4949,7 @@ def _relay_heartbeat_health_payload(
         "relay_age_minutes": age_minutes,
         "relay_host": host,
         "relay_stale_after_minutes": RELAY_STALE_MINUTES,
+        "relay_failing_sources": failing_sources,
     }
 
 
