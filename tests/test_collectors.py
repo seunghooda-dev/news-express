@@ -1670,3 +1670,110 @@ def test_collect_json_board_retries_a_dropped_list_request(monkeypatch):
     assert len(calls) == 2
     assert calls[1] == ("https://example.go.kr/api", {"boardId": "BBS_SAMPLE"})
     assert [item.title for item in items] == ["담양군, 새 사업 추진"]
+
+
+def _yeonggwang_like_source(**selectors_override) -> Source:
+    selectors = {
+        "params": {"bbsSeq": 23, "page": 0},
+        "items_path": "data.paginationInfo.content",
+        "title_field": "title",
+        "content_field": "summary",
+        "published_at_field": "insertDt",
+        "url_template": "/www/bbs/23/{postSeq}",
+        "detail_api_url_template": "/api/bbs/post/{postSeq}?bbsSeq=23&reloadYn=N",
+        "detail_content_path": "data.item.content",
+    }
+    selectors.update(selectors_override)
+    return Source(
+        id="json-detail",
+        name="영광군청 보도자료",
+        region="전남",
+        type="json_board",
+        list_url="https://example.go.kr/api/bbs/post/page",
+        base_url="https://example.go.kr",
+        include_url_contains=["/www/bbs/23/"],
+        selectors=selectors,
+    )
+
+
+FULL_BODY = (
+    "<p><span>영광군치매안심센터는 지난 17일 영광모범운전자회와 치매안심택시 송영서비스 업무협약을 체결했다.</span></p>"
+    "<p>치매안심택시 송영서비스는 거동이 불편하거나 교통 접근성이 낮은 주민에게 이동 편의를 제공한다. "
+    "군은 협약을 계기로 치매환자 이동 문턱을 낮추고 서비스 이용 대상을 넓혀 나갈 계획이다.</p>"
+)
+
+
+def _detail_board_client(detail_status: int = 200):
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("error", request=httpx.Request("GET", "https://example.go.kr"), response=None)
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url, params=None):
+            calls.append(url)
+            if url.endswith("/api/bbs/post/page"):
+                return FakeResponse(
+                    200,
+                    {
+                        "data": {
+                            "paginationInfo": {
+                                "content": [
+                                    {
+                                        "postSeq": 225617,
+                                        "title": "치매환자 이동 문턱 낮춘다!",
+                                        "summary": (
+                                            "치매환자 이동 문턱 낮춘다! - 영광군치매안심센터는 지난 17일 영광모범운전자회와 "
+                                            "치매안심택시 송영서비스 업무협약을 체결했다. 치매안심택시 송영서비스는 거동이 "
+                                            "불편하거나 교통 접근성이 낮아 치매안심센터 이용에 어려움을 겪는 주민들에게 이동 편의를 …"
+                                        ),
+                                        "insertDt": "2026-12-18 13:29:12",
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                )
+            return FakeResponse(detail_status, {"data": {"item": {"content": FULL_BODY}}})
+
+    return FakeClient, calls
+
+
+def test_collect_json_board_takes_full_body_from_detail_api(monkeypatch):
+    # 영광군청은 2026-12-17 누리집을 새로 만들며 목록 API에 잘린 요약(…)만 주고 본문은 상세 API에만 둔다.
+    fake_client, calls = _detail_board_client()
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", fake_client)
+
+    items = collect_json_board(_yeonggwang_like_source())
+
+    assert [item.url for item in items] == ["https://example.go.kr/www/bbs/23/225617"]
+    assert "서비스 이용 대상을 넓혀 나갈 계획이다" in items[0].content
+    assert "…" not in items[0].content
+    assert items[0].published_at.startswith("2026-12-18")
+    assert calls[1] == "https://example.go.kr/api/bbs/post/225617?bbsSeq=23&reloadYn=N"
+
+
+def test_collect_json_board_skips_item_when_detail_body_fails(monkeypatch):
+    # 상세 API가 실패하면 잘린 요약을 원문으로 저장하지 않는다 — 다음 회차가 다시 받는다.
+    fake_client, _calls = _detail_board_client(detail_status=500)
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", fake_client)
+
+    assert collect_json_board(_yeonggwang_like_source()) == []

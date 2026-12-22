@@ -469,19 +469,27 @@ sources:
     # 로컬 PC 중계가 대신 채운다(C:\Users\seung\news-express-gangjin-relay).
     # 서버 차단이 풀리면 enabled: true로 되돌리고 중계 SOURCE_IDS에서 뺀다.
     enabled: false
-    type: html_board
-    # 본문에 QR 코드 외 사진이 없는 게시판(2026-07-29 확인) — 사진 첨부 점검 제외
+    # 2026-12-17 누리집 개편(React 화면 + /api). 옛 게시판 주소는 첫 화면으로 넘어가 12/18부터 '구조 변경'으로
+    # 실패했다(12/16·12/18 보도자료 12건 누락). 보도자료는 게시판 23번이고, 목록 API는 잘린 요약(…)만 주므로
+    # 본문은 상세 API(data.item.content)에서 받는다. 화면 주소는 /www/bbs/23/{postSeq}.
+    type: json_board
+    # 본문에 사진이 없고 대표 사진(thumbnailFile)만 따로 있다 — 사진 첨부 점검 제외
     expects_images: false
-    list_url: "https://www.yeonggwang.go.kr/bbs/?b_id=news_data&site=headquarter_new&mn=9056"
+    list_url: "https://www.yeonggwang.go.kr/api/bbs/post/page"
+    base_url: "https://www.yeonggwang.go.kr"
     include_url_contains:
-      - "b_id=news_data"
-      - "type=view"
+      - "/www/bbs/23/"
     selectors:
-      link: "a[href*='type=view'][href*='bs_idx']"
-      content:
-        - ".board_view_contents"
-        - ".board_view"
-        - "#contents"
+      params:
+        bbsSeq: 23
+        page: 0
+      items_path: "data.paginationInfo.content"
+      title_field: "title"
+      content_field: "summary"
+      published_at_field: "insertDt"
+      url_template: "/www/bbs/23/{postSeq}"
+      detail_api_url_template: "/api/bbs/post/{postSeq}?bbsSeq=23&reloadYn=N"
+      detail_content_path: "data.item.content"
 
   - id: jangseong-county
     name: 장성군청 보도자료

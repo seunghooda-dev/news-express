@@ -279,7 +279,9 @@ def collect_json_board(source: Source, limit: int = 10) -> list[PressRelease]:
             title = _clean_title(str(item.get(title_field) or ""))
             raw_content = str(item.get(content_field) or "")
             content = _clean_text(BeautifulSoup(raw_content, "html.parser").get_text(" "))
-            if not title or not content:
+            # 목록에는 잘린 요약만 있고 본문은 상세 API에만 있는 게시판(영광, 2026-12-17 개편).
+            detail_content_path = selectors.get("detail_content_path")
+            if not title or (not content and not detail_content_path):
                 continue
             if url_template:
                 try:
@@ -291,54 +293,68 @@ def collect_json_board(source: Source, limit: int = 10) -> list[PressRelease]:
             detail_url = _canonical_url(urljoin(source.base_url or source.list_url, detail_url))
             if not _is_allowed_link(source, detail_url, title):
                 continue
+            detail = _json_board_detail(client, source, selectors, item)
+            if detail_content_path:
+                full_body = _get_path(detail, detail_content_path) if detail is not None else None
+                if not full_body:
+                    # 잘린 요약을 원문으로 저장하지 않는다 — 다음 회차가 상세를 다시 받는다.
+                    continue
+                content = _clean_text(BeautifulSoup(str(full_body), "html.parser").get_text(" "))
             release = _validated_release(
                 source=source,
                 title=title,
                 url=detail_url,
                 content=_trim_boilerplate(content),
                 published_at=_clean_text(str(item.get(date_field) or "")) or _extract_date(content),
-                assets=_json_board_assets(client, source, selectors, item),
+                assets=_json_board_assets(source, selectors, detail),
             )
             if release:
                 releases.append(release)
     return releases
 
 
-def _json_board_assets(
-    client: httpx.Client,
-    source: Source,
-    selectors: dict,
-    item: dict,
-    limit: int = 24,
-) -> list[PressReleaseAsset]:
-    # 목록 JSON에는 첨부가 없고 상세 API에만 있는 게시판을 위한 경로다.
-    # 세 설정이 모두 있어야 동작하고, 없으면 기존처럼 첨부 없이 수집한다.
+def _json_board_detail(client: httpx.Client, source: Source, selectors: dict, item: dict) -> object | None:
+    # 상세 API는 첨부(files_path·file_url_template)나 본문(detail_content_path)이 필요할 때만 한 번 부른다.
     detail_template = selectors.get("detail_api_url_template")
-    files_path = selectors.get("files_path")
-    file_url_template = selectors.get("file_url_template")
-    if not (detail_template and files_path and file_url_template):
-        return []
+    wants_files = selectors.get("files_path") and selectors.get("file_url_template")
+    if not detail_template or not (wants_files or selectors.get("detail_content_path")):
+        return None
 
     root_url = source.base_url or source.list_url or ""
     try:
         detail_api_url = urljoin(root_url, str(detail_template).format(**item))
     except (KeyError, IndexError):
-        return []
+        return None
 
     try:
         response = client.get(detail_api_url)
         response.raise_for_status()
-        data = response.json()
+        return response.json()
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning(
-            "json board detail assets skipped source_id=%s url=%s error=%s",
+            "json board detail skipped source_id=%s url=%s error=%s",
             source.id,
             detail_api_url,
             exc,
         )
+        return None
+
+
+def _json_board_assets(
+    source: Source,
+    selectors: dict,
+    detail: object | None,
+    limit: int = 24,
+) -> list[PressReleaseAsset]:
+    # 목록 JSON에는 첨부가 없고 상세 API에만 있는 게시판을 위한 경로다.
+    # 세 설정이 모두 있어야 동작하고, 없으면 기존처럼 첨부 없이 수집한다.
+    files_path = selectors.get("files_path")
+    file_url_template = selectors.get("file_url_template")
+    if detail is None or not (files_path and file_url_template):
         return []
 
-    entries = _get_path(data, files_path)
+    root_url = source.base_url or source.list_url or ""
+    entries = _get_path(detail, files_path)
     if not isinstance(entries, list):
         return []
 
