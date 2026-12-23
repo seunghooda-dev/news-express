@@ -4597,6 +4597,57 @@ def test_source_detail_shows_failure_summary(monkeypatch):
     assert "마지막 정상 수집" in html
 
 
+def test_source_detail_lists_recent_failure_messages(monkeypatch):
+    # 2026-12-23 해남: 단계 건수만 보여 몇 시간 지난 '구조 변경'이 무엇이었는지(목록 응답 크기·제목) 볼 수 없었다.
+    db_path = Path(f"data/.test_source_detail_failure_messages_{uuid4().hex}.sqlite").resolve()
+    monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
+    monkeypatch.setenv("DATABASE_URL", "")
+    monkeypatch.setenv("NEWS_SUMMARY_DATABASE_URL", "")
+    store = Store(db_path)
+    store.init_db()
+    now_utc = datetime.now(timezone.utc)
+    with store.connect() as conn:
+        for hours_ago, status, message, stage in (
+            (9, "failed", "가장 오래된 실패 메시지", "사이트 접속"),
+            (8, "failed", "진도군청 보도자료 목록에서 보도자료 후보를 찾지 못했습니다. (목록 응답 812자 · 제목 '시스템 점검 안내')", "사이트 구조 변경"),
+            (7, "failed", "ReadTimeout: 목록 응답이 늦습니다", "외부 사이트 응답 지연"),
+            (6, "failed", "진도군청 보도자료 목록에서 보도자료 후보를 찾지 못했습니다. (목록 응답 790자 · 제목 '접근 차단')", "사이트 구조 변경"),
+        ) + tuple((hours_ago, "ok", "원문 검증 통과 2건, 새로 저장 0건", "") for hours_ago in (5, 4, 3, 2, 1, 0.5)):
+            conn.execute(
+                """
+                INSERT INTO source_collection_runs
+                (source_id, source_name, status, message, failure_stage, failure_reason,
+                 releases_found, inserted_count, repaired_dates, checked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "jindo-county",
+                    "진도군청 보도자료",
+                    status,
+                    message,
+                    stage,
+                    "",
+                    0,
+                    0,
+                    0,
+                    (now_utc - timedelta(hours=hours_ago)).isoformat(),
+                ),
+            )
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = True
+    html = app.test_client().get("/sources/jindo-county").data.decode("utf-8")
+
+    assert "최근 실패 기록" in html
+    assert "목록 응답 790자 · 제목 &#39;접근 차단&#39;" in html
+    assert "ReadTimeout: 목록 응답이 늦습니다" in html
+    assert "목록 응답 812자 · 제목 &#39;시스템 점검 안내&#39;" in html
+    assert html.index("접근 차단") < html.index("ReadTimeout") < html.index("시스템 점검 안내")
+    assert "가장 오래된 실패 메시지" not in html
+
+
 def test_source_detail_shows_route_diagnostics(monkeypatch):
     db_path = Path(f"data/.test_source_detail_routes_{uuid4().hex}.sqlite").resolve()
     monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))

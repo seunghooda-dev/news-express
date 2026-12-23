@@ -145,6 +145,18 @@
           </li>
         {% endfor %}
       </ul>
+      {% if source_failure_summary.recent_failures %}
+        <h3>최근 실패 기록</h3>
+        <ul class="ops-mini-list">
+          {% for item in source_failure_summary.recent_failures %}
+            <li>
+              {{ item.checked_at|date_label }}
+              <span class="badge badge-warning">{{ item.stage }}</span>
+              {{ item.message }}
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
     {% else %}
       <p class="meta">최근 {{ source_failure_summary.days }}일 실패 기록이 없습니다.</p>
     {% endif %}

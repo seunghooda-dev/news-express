@@ -8644,7 +8644,13 @@ def _source_collection_history(store: Store, source_id: str, limit: int = 6) -> 
     }
 
 
-def _source_failure_summary(store: Store, source_id: str, days: int = 7, limit: int = 4) -> dict[str, object]:
+def _source_failure_summary(
+    store: Store,
+    source_id: str,
+    days: int = 7,
+    limit: int = 4,
+    recent_limit: int = 3,
+) -> dict[str, object]:
     since = (datetime.now(LOCAL_TZ) - timedelta(days=days)).astimezone(timezone.utc).isoformat()
     with store.connect() as conn:
         failure_rows = conn.execute(
@@ -8674,6 +8680,8 @@ def _source_failure_summary(store: Store, source_id: str, days: int = 7, limit: 
     stage_reasons: dict[str, str] = {}
     transient_failures = 0
     structural_failures = 0
+    # 단계 건수만으로는 몇 시간 지난 실패가 무엇이었는지(목록 응답 크기·제목) 알 수 없다(2026-12-23 해남).
+    recent_failures: list[dict[str, str]] = []
     for row in failure_rows:
         stage, reason = _source_failure_display(
             row["failure_stage"],
@@ -8681,6 +8689,15 @@ def _source_failure_summary(store: Store, source_id: str, days: int = 7, limit: 
             row["message"],
         )
         stage_label = stage or "수집 실패"
+        if len(recent_failures) < recent_limit:
+            message = " ".join(str(row["message"] or "").split())
+            recent_failures.append(
+                {
+                    "checked_at": str(row["checked_at"] or ""),
+                    "stage": stage_label,
+                    "message": message if len(message) <= 240 else f"{message[:239]}…",
+                }
+            )
         stage_counts[stage_label] += 1
         if stage_label not in stage_reasons and reason:
             stage_reasons[stage_label] = reason
@@ -8703,6 +8720,7 @@ def _source_failure_summary(store: Store, source_id: str, days: int = 7, limit: 
             }
             for stage, count in stage_counts.most_common(limit)
         ],
+        "recent_failures": recent_failures,
     }
 
 
