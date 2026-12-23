@@ -473,8 +473,6 @@ sources:
     # 실패했다(12/16·12/18 보도자료 12건 누락). 보도자료는 게시판 23번이고, 목록 API는 잘린 요약(…)만 주므로
     # 본문은 상세 API(data.item.content)에서 받는다. 화면 주소는 /www/bbs/23/{postSeq}.
     type: json_board
-    # 본문에 사진이 없고 대표 사진(thumbnailFile)만 따로 있다 — 사진 첨부 점검 제외
-    expects_images: false
     list_url: "https://www.yeonggwang.go.kr/api/bbs/post/page"
     base_url: "https://www.yeonggwang.go.kr"
     include_url_contains:
@@ -490,6 +488,14 @@ sources:
       url_template: "/www/bbs/23/{postSeq}"
       detail_api_url_template: "/api/bbs/post/{postSeq}?bbsSeq=23&reloadYn=N"
       detail_content_path: "data.item.content"
+      # 사진은 본문 <img>·fileList가 아니라 대표 사진 한 장(data.item.thumbnailFile, dict)에만 있다(2026-12-23 확인:
+      # 36건 중 21건이 보도사진, 15건은 사진 없는 글에 붙는 '군청전경' 기본 사진). 이름에 확장자가 없어 fileExt를 붙인다.
+      files_path: "data.item.thumbnailFile"
+      file_url_template: "/api/file/download/{fileSeq}?fileMaskNm={fileMaskNm}&inline=true"
+      file_name_field: "fileNm"
+      file_ext_field: "fileExt"
+      file_skip_name_contains:
+        - "군청전경"
 
   - id: jangseong-county
     name: 장성군청 보도자료

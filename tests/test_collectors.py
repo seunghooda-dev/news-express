@@ -1703,7 +1703,7 @@ FULL_BODY = (
 )
 
 
-def _detail_board_client(detail_status: int = 200):
+def _detail_board_client(detail_status: int = 200, thumbnail: dict | None = None):
     calls = []
 
     class FakeResponse:
@@ -1752,7 +1752,10 @@ def _detail_board_client(detail_status: int = 200):
                         }
                     },
                 )
-            return FakeResponse(detail_status, {"data": {"item": {"content": FULL_BODY}}})
+            item = {"content": FULL_BODY, "fileList": []}
+            if thumbnail is not None:
+                item["thumbnailFile"] = thumbnail
+            return FakeResponse(detail_status, {"data": {"item": item}})
 
     return FakeClient, calls
 
@@ -1777,3 +1780,54 @@ def test_collect_json_board_skips_item_when_detail_body_fails(monkeypatch):
     monkeypatch.setattr("news_summary.collectors.httpx.Client", fake_client)
 
     assert collect_json_board(_yeonggwang_like_source()) == []
+
+
+YEONGGWANG_PHOTO_SELECTORS = {
+    "files_path": "data.item.thumbnailFile",
+    "file_url_template": "/api/file/download/{fileSeq}?fileMaskNm={fileMaskNm}&inline=true",
+    "file_name_field": "fileNm",
+    "file_ext_field": "fileExt",
+    "file_skip_name_contains": ["군청전경"],
+}
+
+
+def test_collect_json_board_takes_single_thumbnail_dict_as_photo(monkeypatch):
+    # 영광 새 누리집은 사진을 본문·fileList가 아니라 대표 사진 한 장(dict)으로만 준다. 이름에 확장자가 없다.
+    fake_client, _calls = _detail_board_client(
+        thumbnail={
+            "fileSeq": 203550,
+            "fileNm": "5.사진(영광군, 성산근린공원 조성사업)",
+            "fileMaskNm": "46990d6b063c4515a680134f2481d52a",
+            "fileExt": "png",
+        }
+    )
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", fake_client)
+
+    items = collect_json_board(_yeonggwang_like_source(**YEONGGWANG_PHOTO_SELECTORS))
+
+    assert len(items) == 1
+    assets = items[0].assets
+    assert [asset.url for asset in assets] == [
+        "https://example.go.kr/api/file/download/203550?fileMaskNm=46990d6b063c4515a680134f2481d52a&inline=true"
+    ]
+    assert assets[0].is_image
+    assert assets[0].content_type == "image/png"
+    assert assets[0].filename == "5.사진(영광군, 성산근린공원 조성사업).png"
+
+
+def test_collect_json_board_skips_default_county_office_photo(monkeypatch):
+    # 사진이 없는 글에는 군청 전경 기본 사진이 대표 사진으로 붙는다 — 보도사진으로 넘기지 않는다(표본 36건 중 15건).
+    fake_client, _calls = _detail_board_client(
+        thumbnail={
+            "fileSeq": 203542,
+            "fileNm": "[크기변환]군청전경260824",
+            "fileMaskNm": "0f3c2b1a9d8e4f6a8b7c6d5e4f3a2b1c",
+            "fileExt": "jpg",
+        }
+    )
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", fake_client)
+
+    items = collect_json_board(_yeonggwang_like_source(**YEONGGWANG_PHOTO_SELECTORS))
+
+    assert len(items) == 1
+    assert items[0].assets == []

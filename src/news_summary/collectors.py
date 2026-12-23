@@ -355,10 +355,16 @@ def _json_board_assets(
 
     root_url = source.base_url or source.list_url or ""
     entries = _get_path(detail, files_path)
+    if isinstance(entries, dict):
+        entries = [entries]  # 영광: 사진은 대표 사진 한 장(dict)으로만 온다(2026-12-23).
     if not isinstance(entries, list):
         return []
 
     name_field = str(selectors.get("file_name_field") or "fileNm")
+    # 영광은 파일 이름에 확장자가 없고 따로 준다 — 이름 뒤에 붙여야 사진으로 알아보고 받을 파일 이름도 바르다.
+    ext_field = selectors.get("file_ext_field")
+    # 사진 없는 글에 붙는 기본 사진(영광 '군청전경')처럼 이 기관에서만 걸러야 할 파일 이름 조각.
+    skip_name_tokens = tuple(str(token) for token in selectors.get("file_skip_name_contains") or ())
     assets: list[PressReleaseAsset] = []
     seen_urls: set[str] = set()
     for entry in entries:
@@ -374,6 +380,11 @@ def _json_board_assets(
         if not asset_url or asset_url in seen_urls:
             continue
         label = _clean_text(str(entry.get(name_field) or ""))
+        if any(token in label for token in skip_name_tokens):
+            continue
+        file_ext = _clean_text(str(entry.get(ext_field) or "")).lstrip(".") if ext_field else ""
+        if file_ext and label and not _asset_extension("", label):
+            label = f"{label}.{file_ext}"
         extension = _asset_extension(asset_url, label)
         is_image = extension in IMAGE_EXTENSIONS
         if not is_image and extension not in ATTACHMENT_EXTENSIONS:
