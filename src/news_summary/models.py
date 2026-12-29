@@ -47,6 +47,8 @@ class PressRelease:
     validation_status: str = "검증 완료"
     validation_note: str = "원문 제목과 본문 구조를 확인했습니다."
     assets: list[PressReleaseAsset] = field(default_factory=list)
+    # 누리집 개편 전 같은 글의 주소(무안 2026-12-27). 저장된 옛 주소 원문을 새 주소로 옮길 때만 쓴다.
+    previous_url: str | None = None
 
 
 @dataclass(frozen=True)

@@ -435,15 +435,31 @@ sources:
     name: 무안군청 보도자료
     region: 전남광주통합특별시 무안
     enabled: true
-    type: html_board
-    list_url: "https://www.muan.go.kr/www/openmuan/new/report"
+    # 2026-12-27 누리집 개편(영광과 같은 React 화면 + /api). 옛 목록 주소는 '준비 중인 페이지'라 12-27 08시 뒤
+    # '구조 변경'으로 50회 연속 실패했다. 보도자료는 게시판 170번 분류 14번이고, 목록 API의 content가 본문 전체다.
+    # 사진·첨부는 상세 API의 fileList에 있다. 화면 주소는 /www/bbs/170/{postSeq}?bbsClSeq=14.
+    type: json_board
+    list_url: "https://www.muan.go.kr/api/bbs/post/page"
+    base_url: "https://www.muan.go.kr"
     include_url_contains:
-      - "/www/openmuan/new/report"
-      - "mode=view"
+      - "/www/bbs/170/"
     selectors:
-      link: "a[href*='mode=view'][href*='idx=']"
-      title_attr: "title"
-      content: *common_content
+      params:
+        bbsSeq: 170
+        bbsClSeq: 14
+        page: 0
+      items_path: "data.paginationInfo.content"
+      title_field: "title"
+      content_field: "content"
+      published_at_field: "insertDt"
+      url_template: "/www/bbs/170/{postSeq}?bbsClSeq=14"
+      detail_api_url_template: "/api/bbs/post/{postSeq}?bbsSeq=170&reloadYn=N"
+      files_path: "data.item.fileList"
+      file_url_template: "/api/file/download/{fileSeq}?fileMaskNm={fileMaskNm}&inline=true"
+      file_name_field: "fileNm"
+      file_ext_field: "fileExt"
+      # 옮겨 온 옛 글은 originId에 옛 주소의 idx가 있다. 저장된 옛 주소 원문을 새 주소로 옮겨 초안이 두 번 생기지 않게 한다.
+      legacy_url_template: "/www/openmuan/new/report?idx={originId}&mode=view"
 
   - id: hampyeong-county
     name: 함평군청 보도/해명

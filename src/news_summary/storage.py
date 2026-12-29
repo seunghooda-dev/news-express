@@ -897,26 +897,34 @@ class Store:
         item_url = _canonical_url(item.url)
         with self.connect() as conn:
             existing = conn.execute("SELECT id FROM press_releases WHERE url = ?", (item_url,)).fetchone()
+            if not existing and item.previous_url:
+                # 누리집 개편으로 주소만 바뀐 글(무안 2026-12-27)은 옛 주소 원문을 새 주소로 옮긴다.
+                # 새로 넣으면 같은 보도자료 초안이 한 번 더 생기고, 중복 정리는 양쪽 초안이 있으면 건너뛴다.
+                existing = conn.execute(
+                    "SELECT id FROM press_releases WHERE url = ?",
+                    (_canonical_url(item.previous_url),),
+                ).fetchone()
             if existing:
                 release_id = int(existing["id"])
                 conn.execute(
                     """
                     UPDATE press_releases
-                    SET source_id = ?, source_name = ?, region = ?, title = ?,
+                    SET source_id = ?, source_name = ?, region = ?, title = ?, url = ?,
                         content = ?, published_at = COALESCE(?, published_at),
                         validation_status = ?, validation_note = ?
-                    WHERE url = ?
+                    WHERE id = ?
                     """,
                     (
                         item.source_id,
                         item.source_name,
                         item.region,
                         item.title,
+                        item_url,
                         item.content,
                         item.published_at,
                         item.validation_status,
                         item.validation_note,
-                        item_url,
+                        release_id,
                     ),
                 )
                 self._replace_press_release_assets(conn, release_id, item.assets)

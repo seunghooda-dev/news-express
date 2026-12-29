@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import string
 import time
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree
@@ -307,10 +308,27 @@ def collect_json_board(source: Source, limit: int = 10) -> list[PressRelease]:
                 content=_trim_boilerplate(content),
                 published_at=_clean_text(str(item.get(date_field) or "")) or _extract_date(content),
                 assets=_json_board_assets(source, selectors, detail),
+                previous_url=_json_board_legacy_url(source, selectors, item),
             )
             if release:
                 releases.append(release)
     return releases
+
+
+def _json_board_legacy_url(source: Source, selectors: dict, item: dict) -> str | None:
+    # 개편 전 같은 글의 주소. 무안 새 누리집은 옛 글을 옮겨 오며 originId에 옛 주소의 idx를 남겼다(2026-12-29 확인).
+    # 쓰는 칸이 하나라도 비면(새 누리집에서 처음 쓴 글) 옛 주소가 없다.
+    template = selectors.get("legacy_url_template")
+    if not template:
+        return None
+    field_names = [name for _text, name, _spec, _conv in string.Formatter().parse(str(template)) if name]
+    if any(item.get(name) in (None, "") for name in field_names):
+        return None
+    try:
+        raw_url = str(template).format(**item)
+    except (KeyError, IndexError):
+        return None
+    return urljoin(source.base_url or source.list_url or "", raw_url)
 
 
 def _json_board_detail(client: httpx.Client, source: Source, selectors: dict, item: dict) -> object | None:
@@ -743,6 +761,7 @@ def _validated_release(
     content: str,
     published_at: str | None,
     assets: list[PressReleaseAsset] | None = None,
+    previous_url: str | None = None,
 ) -> PressRelease | None:
     title = _clean_title(title)
     content = _trim_boilerplate(_clean_text(content))
@@ -760,6 +779,7 @@ def _validated_release(
         validation_status="검증 완료",
         validation_note=note,
         assets=assets or [],
+        previous_url=_canonical_url(previous_url) if previous_url else None,
     )
 
 

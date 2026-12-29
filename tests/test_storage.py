@@ -514,3 +514,82 @@ def test_add_press_release_keeps_first_collected_at_on_recollect():
     row = store.get_press_release(release_id)
     assert row["title"] == "갱신 제목"
     assert row["collected_at"] == "2026-12-08T10:37:00+00:00"
+
+
+MUAN_OLD_URL = "https://www.muan.go.kr/www/openmuan/new/report?idx=15208321&mode=view"
+MUAN_NEW_URL = "https://www.muan.go.kr/www/bbs/170/89422?bbsClSeq=14"
+
+
+def _muan_release(url: str, previous_url: str | None = None, assets: list[PressReleaseAsset] | None = None) -> PressRelease:
+    return PressRelease(
+        source_id="muan-county",
+        source_name="무안군청 보도자료",
+        region="전남 무안",
+        title="무안군, 무안사랑상품권 가맹 착한가격업소 캐시백 행사 추진",
+        url=url,
+        content="무안군은 무안사랑상품권 가맹 착한가격업소에서 결제하면 캐시백을 돌려주는 행사를 추진한다고 밝혔다.",
+        published_at="2026-12-04 16:31",
+        previous_url=previous_url,
+        assets=assets or [],
+    )
+
+
+def test_add_press_release_moves_old_url_release_to_new_url():
+    """누리집 개편으로 글 주소만 바뀌면 같은 보도자료가 새 원문으로 다시 들어가 초안이 한 번 더 생긴다.
+
+    2026-12-27 무안 개편 — 옛 글 주소 report?idx=15208321이 /www/bbs/170/89422가 됐다. 새 글의 originId가
+    옛 idx라 수집기가 옛 주소(previous_url)를 알려 준다. 그 원문의 주소를 새것으로 옮기고 초안을 이어 쓴다.
+    """
+    db_path = Path(f"data/.test_moves_old_url_{uuid4().hex}.sqlite").resolve()
+    store = Store(db_path)
+    store.init_db()
+    old_photo = "https://www.muan.go.kr/www/openmuan/new/report/ybmodule.file/board/www_report/1798084255.png"
+    new_photo = "https://www.muan.go.kr/api/file/download/128771?fileMaskNm=1798084255.png&inline=true"
+    release_id = store.add_press_release(
+        _muan_release(
+            MUAN_OLD_URL,
+            assets=[PressReleaseAsset(url=old_photo, title="사진", filename="1798084255.png",
+                                      content_type="image/png", asset_type="image", is_image=True)],
+        )
+    )
+    assert release_id is not None
+    draft_id = store.add_article_draft(
+        ArticleDraft(
+            press_release_id=release_id,
+            title="착한가격업소 캐시백",
+            body="초안 본문입니다.",
+            review_note="",
+            model="gemini-3.5-flash",
+        )
+    )
+
+    moved = store.add_press_release(
+        _muan_release(
+            MUAN_NEW_URL,
+            previous_url=MUAN_OLD_URL,
+            assets=[PressReleaseAsset(url=new_photo, title="붙임 사진", filename="붙임 사진.png",
+                                      content_type="image/png", asset_type="image", is_image=True)],
+        )
+    )
+
+    assert moved is None  # 새 원문이 아니다 — 초안을 다시 만들지 않는다.
+    assert [row["url"] for row in store.press_releases(limit=10)] == [MUAN_NEW_URL]
+    assert store.get_press_release(release_id)["url"] == MUAN_NEW_URL
+    assert [row["url"] for row in store.press_release_assets(release_id)] == [new_photo]
+    assert int(store.get_draft(draft_id)["press_release_id"]) == release_id
+    assert store.has_pending_press_release() is False
+    # 다음 회차는 새 주소로 바로 찾는다.
+    assert store.add_press_release(_muan_release(MUAN_NEW_URL, previous_url=MUAN_OLD_URL)) is None
+    assert len(store.press_releases(limit=10)) == 1
+
+
+def test_add_press_release_inserts_when_previous_url_is_unknown():
+    # 옛 주소 원문이 저장돼 있지 않으면(보관 기간 밖·새 기관) 예전처럼 새 원문으로 넣는다.
+    db_path = Path(f"data/.test_previous_url_unknown_{uuid4().hex}.sqlite").resolve()
+    store = Store(db_path)
+    store.init_db()
+
+    release_id = store.add_press_release(_muan_release(MUAN_NEW_URL, previous_url=MUAN_OLD_URL))
+
+    assert release_id is not None
+    assert store.get_press_release(release_id)["url"] == MUAN_NEW_URL

@@ -1831,3 +1831,130 @@ def test_collect_json_board_skips_default_county_office_photo(monkeypatch):
 
     assert len(items) == 1
     assert items[0].assets == []
+
+
+MUAN_BODY = (
+    '<p><img src="/upload/www/bbs/post/file/1798102981.jpg" alt="붙임1 음식문화개선사업 평가 3년연속 우수기관 선정.jpg"></p>'
+    "<p>- 안전하고 위생적인 외식환경 조성 및 음식문화 개선 노력 인정 -</p>"
+    "<p>전남광주통합특별시 무안군은 전남광주통합특별시가 주관한 2026년 음식문화개선 사업 평가에서 "
+    "3년 연속 우수기관으로 선정됐다고 밝혔다. 이번 평가는 위생등급제 지정, 좋은 식단 실천, "
+    "음식점 시설 개선 지원 등 음식문화개선 사업 추진 실적을 종합적으로 평가했다.</p>"
+)
+
+
+def _muan_like_source(**selectors_override) -> Source:
+    selectors = {
+        "params": {"bbsSeq": 170, "bbsClSeq": 14, "page": 0},
+        "items_path": "data.paginationInfo.content",
+        "title_field": "title",
+        "content_field": "content",
+        "published_at_field": "insertDt",
+        "url_template": "/www/bbs/170/{postSeq}?bbsClSeq=14",
+        "detail_api_url_template": "/api/bbs/post/{postSeq}?bbsSeq=170&reloadYn=N",
+        "files_path": "data.item.fileList",
+        "file_url_template": "/api/file/download/{fileSeq}?fileMaskNm={fileMaskNm}&inline=true",
+        "file_name_field": "fileNm",
+        "file_ext_field": "fileExt",
+        "legacy_url_template": "/www/openmuan/new/report?idx={originId}&mode=view",
+    }
+    selectors.update(selectors_override)
+    return Source(
+        id="muan-like",
+        name="무안군청 보도자료",
+        region="전남",
+        type="json_board",
+        list_url="https://example.go.kr/api/bbs/post/page",
+        base_url="https://example.go.kr",
+        include_url_contains=["/www/bbs/170/"],
+        selectors=selectors,
+    )
+
+
+def _muan_board_client(origin_id: str | None):
+    calls = []
+    file_entry = {
+        "fileSeq": 128768,
+        "fileNm": "붙임1 음식문화개선사업 평가 3년연속 우수기관 선정",
+        "fileMaskNm": "1798102981.jpg",
+        "filePath": "/upload/www/bbs/post/file",
+        "fileExt": "jpg",
+    }
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url, params=None):
+            calls.append((url, params))
+            item = {
+                "postSeq": 89682,
+                "originId": origin_id,
+                "title": "무안군, 음식문화개선 사업 3년 연속 우수기관 선정",
+                "content": MUAN_BODY,
+                "insertDt": "2026-12-24 18:03:01",
+                "fileList": [file_entry],
+            }
+            if url.endswith("/api/bbs/post/page"):
+                return FakeResponse({"data": {"paginationInfo": {"content": [item]}}})
+            return FakeResponse({"data": {"item": item}})
+
+    return FakeClient, calls
+
+
+def test_collect_json_board_takes_muan_list_body_and_file_list_photos(monkeypatch):
+    # 무안군청은 2026-12-27 영광과 같은 새 누리집으로 바꿨다. 목록 API가 본문 전체를 주고 사진은 상세 fileList에 있다.
+    fake_client, calls = _muan_board_client(origin_id="15208321")
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", fake_client)
+
+    items = collect_json_board(_muan_like_source())
+
+    assert [item.url for item in items] == ["https://example.go.kr/www/bbs/170/89682?bbsClSeq=14"]
+    assert "3년 연속 우수기관으로 선정됐다" in items[0].content
+    assert items[0].published_at.startswith("2026-12-24")
+    assert calls[0][1] == {"bbsSeq": 170, "bbsClSeq": 14, "page": 0}
+    assert calls[1][0] == "https://example.go.kr/api/bbs/post/89682?bbsSeq=170&reloadYn=N"
+    assets = items[0].assets
+    assert [asset.url for asset in assets] == [
+        "https://example.go.kr/api/file/download/128768?fileMaskNm=1798102981.jpg&inline=true"
+    ]
+    assert assets[0].is_image
+    assert assets[0].filename == "붙임1 음식문화개선사업 평가 3년연속 우수기관 선정.jpg"
+
+
+def test_collect_json_board_builds_previous_url_from_origin_id(monkeypatch):
+    # 새 누리집은 옛 글을 옮겨 오며 originId에 옛 주소의 idx를 남겼다 — 저장된 옛 주소 원문을 찾는 열쇠다.
+    fake_client, _calls = _muan_board_client(origin_id="15208321")
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", fake_client)
+
+    items = collect_json_board(_muan_like_source())
+
+    assert items[0].previous_url == "https://example.go.kr/www/openmuan/new/report?idx=15208321&mode=view"
+
+
+def test_collect_json_board_leaves_previous_url_empty_without_origin_id(monkeypatch):
+    # 새 누리집에서 처음 쓴 글은 originId가 비어 있다 — 옛 주소가 없다.
+    fake_client, _calls = _muan_board_client(origin_id=None)
+    monkeypatch.setattr("news_summary.collectors.httpx.Client", fake_client)
+
+    items = collect_json_board(_muan_like_source())
+
+    assert len(items) == 1
+    assert items[0].previous_url is None
