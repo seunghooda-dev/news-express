@@ -459,7 +459,7 @@ sources:
       file_name_field: "fileNm"
       file_ext_field: "fileExt"
       # 옮겨 온 옛 글은 originId에 옛 주소의 idx가 있다. 저장된 옛 주소 원문을 새 주소로 옮겨 초안이 두 번 생기지 않게 한다.
-      legacy_url_template: "/www/openmuan/new/report?idx={originId}&mode=view"
+      legacy_url_template: "/www/openmuan/new/report/report?idx={originId}&mode=view"
 
   - id: hampyeong-county
     name: 함평군청 보도/해명

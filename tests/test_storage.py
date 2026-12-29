@@ -516,7 +516,7 @@ def test_add_press_release_keeps_first_collected_at_on_recollect():
     assert row["collected_at"] == "2026-12-08T10:37:00+00:00"
 
 
-MUAN_OLD_URL = "https://www.muan.go.kr/www/openmuan/new/report?idx=15208321&mode=view"
+MUAN_OLD_URL = "https://www.muan.go.kr/www/openmuan/new/report/report?idx=15208321&mode=view"
 MUAN_NEW_URL = "https://www.muan.go.kr/www/bbs/170/89422?bbsClSeq=14"
 
 
@@ -581,6 +581,60 @@ def test_add_press_release_moves_old_url_release_to_new_url():
     # 다음 회차는 새 주소로 바로 찾는다.
     assert store.add_press_release(_muan_release(MUAN_NEW_URL, previous_url=MUAN_OLD_URL)) is None
     assert len(store.press_releases(limit=10)) == 1
+
+
+def _add_draft(store: Store, release_id: int, title: str) -> int:
+    return store.add_article_draft(
+        ArticleDraft(
+            press_release_id=release_id,
+            title=title,
+            body=f"{title} 초안 본문입니다.",
+            review_note="",
+            model="gemini-3.5-flash",
+        )
+    )
+
+
+def test_add_press_release_merges_new_url_duplicate_with_untouched_draft():
+    """옮기기 전에 새 주소 원문이 따로 들어갔으면(무안 12-29 11:44, 옛 주소 형식을 잘못 잡아 9쌍) 하나로 합친다.
+
+    originId로 같은 글임이 확실하다. 새 쪽 초안을 아무도 손대지 않았으면 새 쪽 원문·초안을 지우고
+    옛 원문(먼저 만든 초안)을 새 주소로 옮긴다.
+    """
+    db_path = Path(f"data/.test_merge_new_dup_{uuid4().hex}.sqlite").resolve()
+    store = Store(db_path)
+    store.init_db()
+    old_id = store.add_press_release(_muan_release(MUAN_OLD_URL))
+    old_draft = _add_draft(store, old_id, "옛 주소 초안")
+    new_id = store.add_press_release(_muan_release(MUAN_NEW_URL))
+    new_draft = _add_draft(store, new_id, "새 주소 중복 초안")
+
+    assert store.add_press_release(_muan_release(MUAN_NEW_URL, previous_url=MUAN_OLD_URL)) is None
+
+    assert [int(row["id"]) for row in store.press_releases(limit=10)] == [old_id]
+    assert store.get_press_release(old_id)["url"] == MUAN_NEW_URL
+    assert int(store.get_draft(old_draft)["press_release_id"]) == old_id
+    assert store.get_draft(new_draft) is None
+    assert store.has_pending_press_release() is False
+
+
+def test_add_press_release_keeps_new_url_duplicate_when_its_draft_was_touched():
+    # 검수자가 새 쪽 초안을 손댔으면(상태 변경) 지우지 않는다 — 둘 다 그대로 둔다.
+    db_path = Path(f"data/.test_keep_touched_dup_{uuid4().hex}.sqlite").resolve()
+    store = Store(db_path)
+    store.init_db()
+    old_id = store.add_press_release(_muan_release(MUAN_OLD_URL))
+    _add_draft(store, old_id, "옛 주소 초안")
+    new_id = store.add_press_release(_muan_release(MUAN_NEW_URL))
+    new_draft = _add_draft(store, new_id, "새 주소 중복 초안")
+    with store.connect() as conn:
+        conn.execute("UPDATE article_drafts SET status = 'approved' WHERE id = ?", (new_draft,))
+
+    assert store.add_press_release(_muan_release(MUAN_NEW_URL, previous_url=MUAN_OLD_URL)) is None
+
+    assert sorted(int(row["id"]) for row in store.press_releases(limit=10)) == sorted([old_id, new_id])
+    assert store.get_press_release(old_id)["url"] == MUAN_OLD_URL
+    assert store.get_draft(new_draft) is not None
 
 
 def test_add_press_release_inserts_when_previous_url_is_unknown():

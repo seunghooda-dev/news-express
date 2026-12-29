@@ -897,13 +897,21 @@ class Store:
         item_url = _canonical_url(item.url)
         with self.connect() as conn:
             existing = conn.execute("SELECT id FROM press_releases WHERE url = ?", (item_url,)).fetchone()
-            if not existing and item.previous_url:
+            previous = None
+            if item.previous_url and _canonical_url(item.previous_url) != item_url:
                 # 누리집 개편으로 주소만 바뀐 글(무안 2026-12-27)은 옛 주소 원문을 새 주소로 옮긴다.
                 # 새로 넣으면 같은 보도자료 초안이 한 번 더 생기고, 중복 정리는 양쪽 초안이 있으면 건너뛴다.
-                existing = conn.execute(
+                previous = conn.execute(
                     "SELECT id FROM press_releases WHERE url = ?",
                     (_canonical_url(item.previous_url),),
                 ).fetchone()
+            if previous and existing:
+                # 옮기기 전에 새 주소로 따로 들어간 원문이 있다(무안 12-29 11:44, 옛 주소 형식을 잘못 잡아 9쌍).
+                # 새 쪽 초안을 아무도 손대지 않았을 때만 새 쪽을 지우고 옛 원문을 새 주소로 옮긴다.
+                if self._drop_untouched_release(conn, int(existing["id"])):
+                    existing = previous
+            elif previous:
+                existing = previous
             if existing:
                 release_id = int(existing["id"])
                 conn.execute(
@@ -962,6 +970,34 @@ class Store:
             release_id = int(row["id"])
             self._replace_press_release_assets(conn, release_id, item.assets)
             return release_id
+
+    def _drop_untouched_release(self, conn: Any, release_id: int) -> bool:
+        # 초안에 사람 손이 간 흔적(상태·제목·본문 변경, 내보내기, 수정 이력, 카드뉴스)이 있으면 지우지 않는다.
+        draft = conn.execute(
+            """
+            SELECT id, status, title, body, initial_title, initial_body, exported_at
+            FROM article_drafts
+            WHERE press_release_id = ?
+            """,
+            (release_id,),
+        ).fetchone()
+        if draft:
+            draft_id = int(draft["id"])
+            touched = (
+                draft["status"] != "needs_review"
+                or bool(draft["exported_at"])
+                or draft["title"] != draft["initial_title"]
+                or draft["body"] != draft["initial_body"]
+                or conn.execute("SELECT 1 FROM draft_history WHERE draft_id = ? LIMIT 1", (draft_id,)).fetchone()
+                or conn.execute("SELECT 1 FROM card_news_sets WHERE draft_id = ? LIMIT 1", (draft_id,)).fetchone()
+            )
+            if touched:
+                return False
+            conn.execute("DELETE FROM article_drafts WHERE id = ?", (draft_id,))
+        conn.execute("DELETE FROM draft_generation_failures WHERE press_release_id = ?", (release_id,))
+        conn.execute("DELETE FROM press_release_assets WHERE press_release_id = ?", (release_id,))
+        conn.execute("DELETE FROM press_releases WHERE id = ?", (release_id,))
+        return True
 
     def _replace_press_release_assets(
         self,

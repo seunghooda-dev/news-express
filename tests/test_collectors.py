@@ -1855,7 +1855,7 @@ def _muan_like_source(**selectors_override) -> Source:
         "file_url_template": "/api/file/download/{fileSeq}?fileMaskNm={fileMaskNm}&inline=true",
         "file_name_field": "fileNm",
         "file_ext_field": "fileExt",
-        "legacy_url_template": "/www/openmuan/new/report?idx={originId}&mode=view",
+        "legacy_url_template": "/www/openmuan/new/report/report?idx={originId}&mode=view",
     }
     selectors.update(selectors_override)
     return Source(
@@ -1946,7 +1946,7 @@ def test_collect_json_board_builds_previous_url_from_origin_id(monkeypatch):
 
     items = collect_json_board(_muan_like_source())
 
-    assert items[0].previous_url == "https://example.go.kr/www/openmuan/new/report?idx=15208321&mode=view"
+    assert items[0].previous_url == "https://example.go.kr/www/openmuan/new/report/report?idx=15208321&mode=view"
 
 
 def test_collect_json_board_leaves_previous_url_empty_without_origin_id(monkeypatch):
