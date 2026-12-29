@@ -11905,3 +11905,45 @@ def test_drafts_filters_collapse_on_mobile_but_stay_open_when_active(monkeypatch
 
     filtered = client.get("/drafts?asset=with").data.decode("utf-8")
     assert '<details class="filter-drawer" open data-mobile-collapse data-keep-open>' in filtered
+
+
+# --- 2026-12-30 UI·UX 3순위 ---
+
+
+def test_rejected_status_uses_its_own_badge_color():
+    from news_summary.web import status_badge_class
+
+    # 노란 badge-warning이 반려·검수 플래그·오류를 모두 뜻했다.
+    assert status_badge_class("rejected") == "badge-danger"
+    assert status_badge_class("approved") == "badge-approved"
+    assert status_badge_class("needs_review") == "badge-neutral"
+
+
+def test_layout_preloads_font_and_settings_reset_asks_first(monkeypatch):
+    db_path = Path(f"data/.test_preload_confirm_{uuid4().hex}.sqlite").resolve()
+    monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = True
+    client = app.test_client()
+
+    dashboard_html = client.get("/").data.decode("utf-8")
+    # app.css의 url("fonts/PretendardVariable.woff2")와 같은 주소여야 한 번만 받는다.
+    assert '<link rel="preload" href="/static/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>' in dashboard_html
+    assert 'document.querySelectorAll("button[data-confirm]")' in dashboard_html
+    # 주의 0건이면 경고색을 칠하지 않는다.
+    assert 'class="summary-link summary-warning"' not in dashboard_html
+
+    settings_html = client.get("/writing-settings").data.decode("utf-8")
+    assert 'value="reset" data-confirm="기사 설정을 모두 기본값으로 되돌릴까요?' in settings_html
+
+
+def test_app_css_meets_contrast_and_drops_dead_review_bar_rules():
+    css = (Path(__file__).resolve().parents[1] / "src/news_summary/static/app.css").read_text(encoding="utf-8")
+
+    assert "--muted: #6b6b6b;" in css
+    assert ":focus-visible {" in css
+    assert ".mobile-review-bar" not in css
+    assert ".draft-history" not in css

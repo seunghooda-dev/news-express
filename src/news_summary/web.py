@@ -6934,7 +6934,8 @@ def status_badge_class(status: str | None) -> str:
     if status == "approved":
         return "badge-approved"
     if status == "rejected":
-        return "badge-warning"
+        # 노란 경고 배지가 반려·검수 플래그·오류를 모두 뜻했다 — 반려는 따로 칠한다(2026-12-30).
+        return "badge-danger"
     return "badge-neutral"
 
 
