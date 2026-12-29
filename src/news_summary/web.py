@@ -94,7 +94,7 @@ from .service import (
     retention_holidays,
 )
 from .settings import PROJECT_ROOT, env_database, env_path, load_environment, load_sources
-from .storage import INDEX_STATEMENTS, SCHEMA, Store
+from .storage import INDEX_STATEMENTS, SCHEMA, Store, kst_today_start_utc_iso
 from .writing_settings import DEFAULT_WRITING_SETTINGS, custom_prompt_section, load_writing_settings, save_writing_settings
 from .writer import GEMINI_FLASH_MODELS, GeminiRefineError, current_gemini_models, refine_draft_with_gemini
 
@@ -551,7 +551,7 @@ def create_app() -> Flask:
             request.endpoint,
             _masked_request_ip(),
         )
-        return Response("요청 보안 토큰이 유효하지 않습니다. 페이지를 새로고침한 뒤 다시 시도하세요.", 400)
+        return _error_page(400, "요청 보안 토큰이 유효하지 않습니다. 페이지를 새로고침한 뒤 다시 시도하세요.")
 
     @app.before_request
     def require_admin_login():
@@ -569,6 +569,7 @@ def create_app() -> Flask:
         # POST(초안 수정 등)는 별도 엔드포인트라 여기 걸리지 않고 로그인으로 보낸다.
         if request.method in {"GET", "HEAD", "OPTIONS"} and endpoint in PUBLIC_READ_ENDPOINTS:
             return None
+        _flash_expired_post("로그인")
         return redirect(url_for("login", next=_current_next_path()))
 
     @app.before_request
@@ -581,15 +582,19 @@ def create_app() -> Flask:
         if not _operations_password_available(store):
             flash("운영 관리에 접속하려면 관리자 비밀번호를 먼저 설정하세요.")
             return redirect(url_for("admin_setup", next=_current_next_path()))
+        _flash_expired_post("운영 관리 확인")
         return redirect(url_for("operations_login", next=_current_next_path()))
 
     @app.errorhandler(Exception)
     def handle_unexpected_error(exc: Exception):
         if isinstance(exc, HTTPException):
-            return exc
+            if exc.code is None or exc.code < 400:
+                return exc
+            # 영어 Werkzeug 기본 화면 대신 한국어 안내 — 405의 Allow 같은 헤더는 원래 응답에서 살린다(2026-12-30).
+            return _error_page(exc.code, base_response=exc.get_response())
         request_id = _current_request_id()
         logger.exception("unhandled web error request_id=%s method=%s path=%s", request_id, request.method, request.path)
-        return f"서버 오류가 발생했습니다. 운영 로그를 확인하세요. 요청 ID: {request_id}", 500
+        return _error_page(500, request_id=request_id)
 
     @app.get("/")
     def dashboard():
@@ -1899,7 +1904,7 @@ def create_app() -> Flask:
             status = "needs_review"
         store.update_draft(
             draft_id=draft_id,
-            title=request.form.get("title", "").strip(),
+            title=_single_line(request.form.get("title", "")),
             body=request.form.get("body", "").strip(),
             review_note=request.form.get("review_note", "").strip(),
             status=status,
@@ -1977,7 +1982,7 @@ def create_app() -> Flask:
             refined = refine_draft_with_gemini(
                 draft,
                 instruction,
-                (request.form.get("title") or draft["title"]).strip(),
+                _single_line(request.form.get("title") or draft["title"]),
                 (request.form.get("body") or draft["body"]).strip(),
                 (request.form.get("review_note") or draft["review_note"]).strip(),
             )
@@ -6358,7 +6363,73 @@ def _load_more_url(endpoint: str, next_limit: int) -> str:
 
 
 def _current_next_path() -> str:
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        # POST 전용 주소로 돌아가면 영어 405 화면이 떴다 — 요청을 보낸 화면으로 돌려보낸다(2026-12-30).
+        return _same_origin_referrer_path() or "/"
     return request.full_path.rstrip("?") if request.query_string else request.path
+
+
+def _same_origin_referrer_path() -> str:
+    referrer = request.referrer or ""
+    if not referrer:
+        return ""
+    parsed = urlparse(referrer)
+    if parsed.netloc and parsed.netloc != request.host:
+        return ""
+    path = parsed.path or "/"
+    if not path.startswith("/") or path.startswith("//"):
+        return ""
+    return f"{path}?{parsed.query}" if parsed.query else path
+
+
+def _flash_expired_post(step: str) -> None:
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        flash(f"{step}이 필요해 방금 누른 작업은 실행되지 않았습니다. {step} 뒤 다시 눌러 주세요.")
+
+
+ERROR_PAGE_TEXT = {
+    400: ("요청을 처리할 수 없습니다", "입력한 내용이나 주소를 확인한 뒤 다시 시도해 주세요."),
+    403: ("이 화면을 볼 권한이 없습니다", "로그인 상태를 확인해 주세요."),
+    404: ("찾는 화면이 없습니다", "주소가 바뀌었거나 지워진 글일 수 있습니다."),
+    405: ("이 주소는 바로 열 수 없습니다", "버튼으로 실행하는 기능입니다. 앞 화면으로 돌아가 다시 눌러 주세요."),
+    413: ("보낸 내용이 너무 큽니다", "파일이나 글을 줄여서 다시 시도해 주세요."),
+    429: ("요청이 너무 잦습니다", "잠시 뒤 다시 시도해 주세요."),
+    500: ("서버 오류가 발생했습니다", "잠시 뒤 다시 시도해 주세요. 계속되면 아래 요청 ID와 함께 운영 로그를 확인하세요."),
+}
+
+
+def _error_page(
+    status: int,
+    message: str | None = None,
+    *,
+    request_id: str | None = None,
+    base_response: Response | None = None,
+) -> Response:
+    # 오류 화면은 base.html·DB에 기대지 않는다 — DB 장애로 난 500을 그리다 또 실패하면 안 된다.
+    heading, default_message = ERROR_PAGE_TEXT.get(
+        status,
+        ("요청을 처리하지 못했습니다", "잠시 뒤 다시 시도해 주세요.") if status < 500 else ERROR_PAGE_TEXT[500],
+    )
+    detail = message or default_message
+    try:
+        html = render_template(
+            "error.html",
+            status=status,
+            heading=heading,
+            message=detail,
+            request_id=request_id,
+            back_url=_same_origin_referrer_path(),
+        )
+        mimetype = "text/html"
+    except Exception:  # noqa: BLE001 - 오류 화면 자체가 실패해도 텍스트 안내는 돌려준다.
+        logger.exception("error page render failed status=%s", status)
+        html = f"{heading}. {detail}" + (f" 요청 ID: {request_id}" if request_id else "")
+        mimetype = "text/plain"
+    response = base_response if base_response is not None else Response()
+    response.set_data(html)
+    response.mimetype = mimetype
+    response.status_code = status
+    return response
 
 
 def _configured_admin_password_source(store: Store) -> str:
@@ -6885,7 +6956,8 @@ def _strip_integrated_city_prefix(value: str) -> str:
         if label.startswith(f"{prefix} "):
             return label.removeprefix(prefix).strip()
         if label.startswith(f"{prefix}청"):
-            return f"시청{label.removeprefix(f'{prefix}청')}".strip()
+            # "시청 보도자료"만으로는 어느 시청인지 헷갈렸다 — "통합특별시청"까지 남긴다(2026-12-30).
+            return f"{prefix.removeprefix('전남광주')}청{label.removeprefix(f'{prefix}청')}".strip()
     return label
 
 
@@ -7205,17 +7277,19 @@ def _counts_for_regions(store: Store, selected_regions: list[str]) -> dict[str, 
             SELECT
                 (SELECT COUNT(*) FROM press_releases pr WHERE {region_condition}) AS releases,
                 COUNT(*) AS drafts,
+                SUM(CASE WHEN ad.created_at >= ? THEN 1 ELSE 0 END) AS today_drafts,
                 SUM(CASE WHEN ad.status = 'approved' THEN 1 ELSE 0 END) AS approved,
                 SUM(CASE WHEN ad.status = 'needs_review' THEN 1 ELSE 0 END) AS needs_review
             FROM article_drafts ad
             JOIN press_releases pr ON pr.id = ad.press_release_id
             WHERE {region_condition}
             """,
-            (*region_params, *region_params),
+            (*region_params, kst_today_start_utc_iso(), *region_params),
         ).fetchone()
     return {
         "press_releases": int(row["releases"] or 0),
         "drafts": int(row["drafts"] or 0),
+        "today_drafts": int(row["today_drafts"] or 0),
         "approved": int(row["approved"] or 0),
         "needs_review": int(row["needs_review"] or 0),
     }
@@ -8776,12 +8850,13 @@ def _draft_group_date(draft, date_source: str) -> date | None:
     return _draft_date(draft)
 
 
+def _single_line(text: str) -> str:
+    # 제목 칸이 여러 줄 textarea라 붙여넣은 줄바꿈을 한 칸 띄어쓰기로 편다(2026-12-30).
+    return re.sub(r"\s*[\r\n]+\s*", " ", text or "").strip()
+
+
 def _next_review_draft_id(store: Store, current_id: int | None = None) -> int | None:
-    for draft in store.drafts(status="needs_review", limit=1000):
-        draft_id = int(draft["id"])
-        if current_id is None or draft_id != current_id:
-            return draft_id
-    return None
+    return store.next_review_draft_id(current_id)
 
 
 def _is_gemini_quota_message(message: str) -> bool:

@@ -393,7 +393,9 @@ class AutoCollector:
             )
         except Exception as exc:  # noqa: BLE001 - background worker must keep the server alive.
             messages = []
-            error = f"{type(exc).__name__}: {exc}"
+            # 공개 대시보드에 그대로 나가므로 예외 원문(DB 호스트 등)은 빼고 종류만 남긴다.
+            # 원문은 바로 아래 logger.exception이 운영 로그에 남긴다(2026-12-30).
+            error = f"수집 중 오류가 났습니다({type(exc).__name__}). 자세한 내용은 운영 로그에 있습니다."
             logger.exception("collector run failed label=%s", label)
             with self._state_lock:
                 self._status.last_error = error
@@ -595,7 +597,7 @@ class AutoCollector:
             except Exception as exc:  # noqa: BLE001 - maintenance failures must not stop the collector thread.
                 logger.exception("auto maintenance failed")
                 with self._state_lock:
-                    self._status.last_error = f"자동 유지보수 실패: {type(exc).__name__}: {exc}"
+                    self._status.last_error = f"자동 유지보수 실패: {type(exc).__name__} — 자세한 내용은 운영 로그에 있습니다."
                     if not self._status.running:
                         self._status.progress_message = "자동 유지보수 재시도 대기 중"
                 self._persist_status_snapshot()

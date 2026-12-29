@@ -1,0 +1,30 @@
+{# 오류 안내 화면 — DB 장애 중에도 그려지도록 base.html·DB 조회에 기대지 않는다(2026-12-30). #}
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ heading }} · KBC NEWS EXPRESS</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v=asset_version) }}">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('dashboard') }}">
+      <span class="brand-mark">KBC</span>
+      <span>NEWS EXPRESS</span>
+    </a>
+  </header>
+  <main class="page">
+    <section class="auth-panel error-panel">
+      <p class="meta">오류 {{ status }}</p>
+      <h1>{{ heading }}</h1>
+      <p>{{ message }}</p>
+      {% if request_id %}<p class="meta">요청 ID: {{ request_id }}</p>{% endif %}
+      <div class="section-actions">
+        {% if back_url %}<a class="source-link" href="{{ back_url }}">이전 화면으로</a>{% endif %}
+        <a class="source-link" href="{{ url_for('dashboard') }}">대시보드로</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -36,8 +36,13 @@
 
   <form id="draft-editor" class="editor" method="post" action="{{ url_for('update_draft', draft_id=draft.id) }}" data-refine-url="{{ url_for('refine_draft', draft_id=draft.id) }}" data-initial-url="{{ url_for('restore_initial_draft', draft_id=draft.id) }}" data-gemini-cooldown-until="{{ gemini_cooldown_until.isoformat() if gemini_cooldown_until else '' }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <div class="editor-copy-row">
+      <button class="secondary" type="button" id="copy-article">제목+본문 복사</button>
+      <span id="copy-article-status" class="copy-article-status" aria-live="polite"></span>
+    </div>
     <label for="title">제목</label>
-    <input id="title" name="title" value="{{ draft.title }}">
+    {# 한 줄 input이면 긴 제목이 잘리고, Enter가 폼의 첫 제출 버튼(Gemini 다듬기)을 눌렀다(2026-12-30). #}
+    <textarea id="title" name="title" rows="2" class="title-input">{{ draft.title }}</textarea>
 
     <label for="body">본문</label>
     <textarea id="body" name="body" rows="16">{{ draft.body }}</textarea>
@@ -122,9 +127,70 @@
     const initialUrl = form?.dataset.initialUrl;
     const cooldownUntil = form?.dataset.geminiCooldownUntil || "";
     if (!form || !instruction || !preset || !refineUrl || !initialUrl) return;
-    if (originalDetails && window.matchMedia("(max-width: 760px)").matches) {
+    if (originalDetails && window.matchMedia("(max-width: 820px)").matches) {
       originalDetails.open = false;
     }
+
+    const title = document.querySelector("#title");
+    const copyButton = document.querySelector("#copy-article");
+    const copyStatus = document.querySelector("#copy-article-status");
+    let leavingBySubmit = false;
+
+    // 칸 안 스크롤 대신 내용 높이만큼 늘린다 — 페이지 스크롤 안의 스크롤이 불편했다(2026-12-30).
+    const growToContent = (field) => {
+      if (!field) return;
+      field.style.height = "auto";
+      field.style.height = `${field.scrollHeight + 2}px`;
+    };
+
+    title?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") event.preventDefault();
+    });
+    title?.addEventListener("input", () => {
+      if (/[\r\n]/.test(title.value)) {
+        title.value = title.value.replace(/\s*[\r\n]+\s*/g, " ");
+      }
+      growToContent(title);
+    });
+    body?.addEventListener("input", () => growToContent(body));
+    growToContent(title);
+    growToContent(body);
+
+    const initialValues = () => [title?.value || "", body?.value || "", document.querySelector("#review_note")?.value || ""].join("\u0000");
+    const savedValues = initialValues();
+    window.addEventListener("beforeunload", (event) => {
+      if (leavingBySubmit || initialValues() === savedValues) return;
+      event.preventDefault();
+      event.returnValue = "";
+    });
+
+    const copyText = async (text) => {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+      const scratch = document.createElement("textarea");
+      scratch.value = text;
+      scratch.setAttribute("readonly", "");
+      scratch.style.position = "fixed";
+      scratch.style.opacity = "0";
+      document.body.appendChild(scratch);
+      scratch.select();
+      const copied = document.execCommand("copy");
+      scratch.remove();
+      if (!copied) throw new Error("copy failed");
+    };
+
+    copyButton?.addEventListener("click", async () => {
+      const text = `${(title?.value || "").trim()}\n\n${(body?.value || "").trim()}`;
+      try {
+        await copyText(text);
+        if (copyStatus) copyStatus.textContent = "복사했습니다.";
+      } catch (error) {
+        if (copyStatus) copyStatus.textContent = "복사하지 못했습니다. 본문을 직접 선택해 복사해 주세요.";
+      }
+      window.setTimeout(() => { if (copyStatus) copyStatus.textContent = ""; }, 2500);
+    });
 
     const updateBodyCount = () => {
       if (!body || !bodyCount) return;
@@ -148,6 +214,7 @@
     };
 
     const submitRefine = () => {
+      leavingBySubmit = true;
       preset.value = instruction.value.trim();
       form.action = refineUrl;
       form.method = "post";
@@ -166,6 +233,8 @@
     };
 
     const submitRestoreInitial = () => {
+      if (!window.confirm("제목과 본문을 처음 만든 초안으로 되돌립니다. 지금 고친 내용은 사라집니다. 계속할까요?")) return;
+      leavingBySubmit = true;
       instruction.value = "";
       preset.value = "";
       form.action = initialUrl;

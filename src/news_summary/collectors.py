@@ -850,9 +850,10 @@ def _has_sentence_like_text(content: str) -> bool:
 
 def _extract_detail_content(soup: BeautifulSoup, selectors: dict) -> str:
     selector_candidates = []
+    inline_join = bool(selectors.get("content_inline_join"))
     for selector in _as_list(selectors.get("content")):
         for node in soup.select(selector):
-            text = _node_text(node)
+            text = _node_text(node, inline_join=inline_join)
             if len(text) >= 40:
                 selector_candidates.append(text)
     best_selected = _best_content(selector_candidates)
@@ -1231,13 +1232,28 @@ def _asset_content_type(extension: str, is_image: bool) -> str:
     }.get(extension, "")
 
 
-def _node_text(node: Tag | None) -> str:
+INLINE_JOIN_BLOCK_TAGS = (
+    "p", "div", "li", "ul", "ol", "tr", "td", "th", "table", "blockquote", "section", "article",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+)
+
+
+def _node_text(node: Tag | None, *, inline_join: bool = False) -> str:
     if not node:
         return ""
     clone = BeautifulSoup(str(node), "html.parser")
     for noise in clone.select(", ".join(NOISE_SELECTORS)):
         noise.decompose()
-    return _clean_text(clone.get_text("\n"))
+    if not inline_join:
+        return _clean_text(clone.get_text("\n"))
+    # 한글 편집기가 글자 묶음마다 <span>을 둬서 "12 월 30 일"처럼 띄어졌다 — 인라인은 붙이고
+    # 블록 사이만 띄운다. 기관별 content_inline_join 설정으로만 켠다(광양, 2026-12-30).
+    for line_break in clone.find_all("br"):
+        line_break.replace_with("\n")
+    for block in clone.find_all(INLINE_JOIN_BLOCK_TAGS):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    return _clean_text(clone.get_text(""))
 
 
 def _is_better_content(text: str, current: str) -> bool:

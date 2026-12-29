@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -9,6 +10,15 @@ from pathlib import Path
 LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
 DEFAULT_LOG_DIR = Path("data/logs")
 DEFAULT_LOG_FILE = "news_summary.log"
+KST_OFFSET_SECONDS = 9 * 3600
+
+
+class KstFormatter(logging.Formatter):
+    """Render server (UTC) 로그 시각을 다른 화면과 같은 한국 시간으로 찍는다(2026-12-30)."""
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:  # noqa: N802
+        moment = time.gmtime(record.created + KST_OFFSET_SECONDS)
+        return f"{time.strftime(datefmt or '%Y-%m-%d %H:%M:%S', moment)},{int(record.msecs):03d} KST"
 
 
 def configure_logging(log_dir: str | Path | None = None) -> Path:
@@ -26,7 +36,7 @@ def configure_logging(log_dir: str | Path | None = None) -> Path:
     for handler in list(root.handlers):
         if isinstance(handler, RotatingFileHandler) and handler.baseFilename == resolved:
             handler.setLevel(level)
-            handler.setFormatter(logging.Formatter(LOG_FORMAT))
+            handler.setFormatter(KstFormatter(LOG_FORMAT))
             return log_path
         if isinstance(handler, RotatingFileHandler):
             root.removeHandler(handler)
@@ -38,7 +48,7 @@ def configure_logging(log_dir: str | Path | None = None) -> Path:
         backupCount=_env_int("NEWS_SUMMARY_LOG_BACKUP_COUNT", 5),
         encoding="utf-8",
     )
-    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    handler.setFormatter(KstFormatter(LOG_FORMAT))
     handler.setLevel(level)
     root.addHandler(handler)
     root.info("logging configured path=%s level=%s", log_path, logging.getLevelName(level))

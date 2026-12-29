@@ -24,6 +24,47 @@ from news_summary.service import (
 from news_summary.settings import load_sources
 
 
+GWANGYANG_DETAIL_HTML = """
+<div class="p-wrap bbs bbs_view"><table class="p-table block">
+ <caption>보도자료 상세페이지로 제목, 작성자, 등록일, 조회수, 첨부파일, 내용의 정보를 제공</caption>
+ <thead><tr><th class="bbs_tit">광양시, 윤동주 유고 보존 정병욱 가옥</th></tr></thead>
+ <tbody><tr><th>작성자</th><td>관광과</td><th>등록일</th><td>2026.12.29 17:04</td></tr>
+  <tr><th>조회수</th><td>296</td></tr>
+  <tr><td colspan="4" class="view_content"><p><b><span>- </span><span>12</span><span>월 </span><span>30</span><span>일 윤동주 탄생 </span><span>109</span><span>주년</span></b></p>
+  <p><span>『</span><span>하늘과 바람과 별과 시</span><span>』</span><span>의 육필 원고가 보존됐던 정병욱 가옥은 한국 문학사의 특별한 공간이다.</span></p>
+  <p>담당부서: 관광과 / 연락처: 797-3717</p></td></tr>
+  <tr><th>첨부파일</th><td class="view_file"><ul></ul></td></tr>
+ </tbody></table></div>
+"""
+
+
+def test_extract_detail_content_reads_only_gwangyang_body_cell_without_span_gaps():
+    soup = BeautifulSoup(GWANGYANG_DETAIL_HTML, "html.parser")
+
+    text = _extract_detail_content(soup, {"content": ["td.view_content"], "content_inline_join": True})
+
+    assert text.startswith("- 12월 30일 윤동주 탄생 109주년")
+    assert "『하늘과 바람과 별과 시』의 육필 원고" in text
+    assert "보도자료 상세페이지로" not in text
+    assert "조회수" not in text
+    assert not text.endswith("첨부파일")
+
+
+def test_extract_detail_content_keeps_span_separator_without_inline_join():
+    soup = BeautifulSoup(GWANGYANG_DETAIL_HTML, "html.parser")
+
+    text = _extract_detail_content(soup, {"content": ["td.view_content"]})
+
+    assert "12 월 30 일" in text
+
+
+def test_gwangyang_source_reads_body_cell_with_inline_join():
+    gwangyang = next(source for source in load_sources(Path("config/municipalities.yaml")) if source.id == "gwangyang-city")
+
+    assert gwangyang.selectors["content"] == ["td.view_content"]
+    assert gwangyang.selectors["content_inline_join"] is True
+
+
 def test_extract_detail_content_keeps_form_wrapped_board_body():
     soup = BeautifulSoup(
         """

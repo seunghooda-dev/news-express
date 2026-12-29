@@ -1759,14 +1759,17 @@ class Store:
                 SELECT
                     (SELECT COUNT(*) FROM press_releases) AS releases,
                     COUNT(*) AS drafts,
+                    SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS today_drafts,
                     SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
                     SUM(CASE WHEN status = 'needs_review' THEN 1 ELSE 0 END) AS needs_review
                 FROM article_drafts
-                """
+                """,
+                (kst_today_start_utc_iso(),),
             ).fetchone()
         return {
             "press_releases": int(row["releases"] or 0),
             "drafts": int(row["drafts"] or 0),
+            "today_drafts": int(row["today_drafts"] or 0),
             "approved": int(row["approved"] or 0),
             "needs_review": int(row["needs_review"] or 0),
         }
@@ -1866,6 +1869,40 @@ class Store:
         query += " ORDER BY COALESCE(ad.updated_at, ad.created_at) DESC, ad.id DESC LIMIT ?"
         with self.connect() as conn:
             return conn.execute(query, params).fetchall()
+
+    def next_review_draft_id(self, current_id: int | None = None) -> int | None:
+        # 목록 순서(최근 수정·생성 순)에서 지금 기사 바로 다음 검수 대기 기사. 끝이면 맨 앞으로 돌아간다.
+        # 예전엔 "지금 것 뺀 가장 최신"이라 두 기사 사이만 오갔고, 본문까지 1000행을 읽었다(2026-12-30).
+        with self.connect() as conn:
+            if current_id is not None:
+                current = conn.execute(
+                    "SELECT COALESCE(updated_at, created_at) AS sort_at FROM article_drafts WHERE id = ?",
+                    (current_id,),
+                ).fetchone()
+                if current is not None and current["sort_at"] is not None:
+                    row = conn.execute(
+                        """
+                        SELECT id FROM article_drafts
+                        WHERE status = 'needs_review'
+                          AND (COALESCE(updated_at, created_at) < ?
+                               OR (COALESCE(updated_at, created_at) = ? AND id < ?))
+                        ORDER BY COALESCE(updated_at, created_at) DESC, id DESC
+                        LIMIT 1
+                        """,
+                        (current["sort_at"], current["sort_at"], current_id),
+                    ).fetchone()
+                    if row is not None:
+                        return int(row["id"])
+            row = conn.execute(
+                """
+                SELECT id FROM article_drafts
+                WHERE status = 'needs_review' AND id <> ?
+                ORDER BY COALESCE(updated_at, created_at) DESC, id DESC
+                LIMIT 1
+                """,
+                (current_id if current_id is not None else -1,),
+            ).fetchone()
+            return int(row["id"]) if row is not None else None
 
     def drafts_by_source(
         self,
@@ -2478,6 +2515,13 @@ def _strip_leading_body_title(body: str | None, title: str | None) -> str | None
 
 def _strip_news_brief_prefix(text: str) -> str:
     return text.removeprefix("[뉴스 단신]").strip()
+
+
+def kst_today_start_utc_iso() -> str:
+    # 대시보드 "오늘 새 초안" 기준 — 한국 자정을 created_at 저장 형식(UTC isoformat)으로 바꾼다(2026-12-30).
+    kst = timezone(timedelta(hours=9))
+    start = datetime.now(kst).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(timezone.utc).isoformat()
 
 
 def _compare_key(text: str) -> str:

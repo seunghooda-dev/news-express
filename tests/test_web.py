@@ -1524,7 +1524,8 @@ def test_region_display_label_removes_common_integrated_city_prefix():
 def test_source_display_label_removes_common_integrated_city_prefix():
     assert source_display_label("전남광주통합특별시 광주청사 보도자료") == "광주청사 보도자료"
     assert source_display_label("전남광주특별시 목포시청 보도자료") == "목포시청 보도자료"
-    assert source_display_label("전남광주통합특별시청 보도자료") == "시청 보도자료"
+    assert source_display_label("전남광주통합특별시청 보도자료") == "통합특별시청 보도자료"
+    assert source_display_label("전남광주특별시청 보도자료") == "특별시청 보도자료"
     assert source_display_label("광주 북구청 보도자료") == "광주 북구청 보도자료"
 
 
@@ -10184,7 +10185,7 @@ def test_recrawl_status_uses_persisted_auto_collector_snapshot(monkeypatch):
     assert status["active_label"] == "자동 수집"
     assert status["progress_current"] == 7
     assert status["progress_message"] == "7/29 수집 중"
-    assert status["progress_source_name"] == "시청 보도자료"
+    assert status["progress_source_name"] == "통합특별시청 보도자료"
 
 
 def test_recrawl_status_ignores_stale_running_snapshot(monkeypatch):
@@ -11711,3 +11712,196 @@ def test_relay_heartbeat_stays_ok_for_short_failure_streaks(monkeypatch):
 
     assert payload["relay_status"] == "ok"
     assert payload["relay_failing_sources"] == []
+
+
+# --- 2026-12-30 UI·UX 1·2순위 (docs/01-plan/features/ui-ux-review-2026-12-30.plan.md) ---
+
+
+def _seed_review_drafts(monkeypatch, name: str, count: int):
+    db_path = Path(f"data/.test_{name}_{uuid4().hex}.sqlite").resolve()
+    monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
+    store = Store(db_path)
+    store.init_db()
+    draft_ids = []
+    for index in range(count):
+        release_id = store.add_press_release(
+            PressRelease(
+                source_id="gwangju-city",
+                source_name="광주광역시청 보도자료",
+                region="광주",
+                title=f"검수 순서 테스트 {index}",
+                url=f"https://example.com/{name}-{index}",
+                content="광주시는 새 사업을 추진한다고 밝혔다.",
+                published_at="2026-12-29",
+            )
+        )
+        draft_ids.append(
+            store.add_article_draft(
+                ArticleDraft(
+                    press_release_id=release_id,
+                    title=f"검수 순서 초안 {index}",
+                    body="첫 문단입니다.\n\n둘째 문단입니다.",
+                    review_note="메모",
+                    model="gemini-3.5-flash:gemini",
+                )
+            )
+        )
+    return db_path, store, draft_ids
+
+
+def test_next_review_link_walks_down_the_list_instead_of_bouncing(monkeypatch):
+    _db_path, _store, draft_ids = _seed_review_drafts(monkeypatch, "next_review_walk", 3)
+    newest, middle, oldest = draft_ids[2], draft_ids[1], draft_ids[0]
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = True
+    client = app.test_client()
+
+    assert f'href="/drafts/{middle}"' in client.get(f"/drafts/{newest}").data.decode("utf-8")
+    assert f'href="/drafts/{oldest}"' in client.get(f"/drafts/{middle}").data.decode("utf-8")
+    # 맨 끝이면 맨 앞(가장 최신)으로 돌아간다.
+    assert f'href="/drafts/{newest}"' in client.get(f"/drafts/{oldest}").data.decode("utf-8")
+
+
+def test_draft_detail_title_is_multiline_and_has_copy_button(monkeypatch):
+    _db_path, _store, draft_ids = _seed_review_drafts(monkeypatch, "draft_title_copy", 1)
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = True
+    html = app.test_client().get(f"/drafts/{draft_ids[0]}").data.decode("utf-8")
+
+    # 한 줄 input이면 Enter가 폼의 유일한 제출 버튼(Gemini 다듬기)을 눌렀다.
+    assert '<textarea id="title" name="title" rows="2" class="title-input">검수 순서 초안 0</textarea>' in html
+    assert '<input id="title"' not in html
+    assert 'id="copy-article"' in html
+    assert "제목+본문 복사" in html
+    assert 'if (event.key === "Enter") event.preventDefault();' in html
+    assert "지금 고친 내용은 사라집니다. 계속할까요?" in html
+    assert 'window.addEventListener("beforeunload"' in html
+
+
+def test_update_draft_flattens_newlines_in_title(monkeypatch):
+    db_path, _store, draft_ids = _seed_review_drafts(monkeypatch, "draft_title_newline", 1)
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = True
+    app.test_client().post(
+        f"/drafts/{draft_ids[0]}",
+        data={"title": "첫 줄\r\n 둘째 줄", "body": "본문입니다.", "review_note": "", "status": "needs_review"},
+    )
+
+    assert Store(db_path).get_draft(draft_ids[0])["title"] == "첫 줄 둘째 줄"
+
+
+def test_http_errors_render_korean_page_and_keep_allow_header(monkeypatch):
+    db_path = Path(f"data/.test_error_page_{uuid4().hex}.sqlite").resolve()
+    monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = False
+    client = app.test_client()
+
+    missing = client.get("/no-such-page")
+    assert missing.status_code == 404
+    assert "찾는 화면이 없습니다" in missing.data.decode("utf-8")
+    assert missing.mimetype == "text/html"
+
+    # /recrawl은 POST 전용 — 주소창으로 열면 영어 Werkzeug 405 화면이 떴다.
+    wrong_method = client.get("/recrawl", headers={"Referer": "http://localhost/drafts?status=needs_review"})
+    body = wrong_method.data.decode("utf-8")
+    assert wrong_method.status_code == 405
+    assert "POST" in wrong_method.headers.get("Allow", "")
+    assert "이 주소는 바로 열 수 없습니다" in body
+    assert 'href="/drafts?status=needs_review"' in body
+    assert "Method Not Allowed" not in body
+
+
+def test_unhandled_error_page_is_korean_html_with_request_id(monkeypatch):
+    db_path = Path(f"data/.test_error_page_500_{uuid4().hex}.sqlite").resolve()
+    monkeypatch.setenv("NEWS_SUMMARY_DB", str(db_path))
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = False
+
+    @app.get("/boom-page")
+    def boom_page():
+        raise RuntimeError("db host secret-db.internal unreachable")
+
+    response = app.test_client().get("/boom-page", headers={"X-Request-ID": "case-777"})
+    body = response.data.decode("utf-8")
+
+    assert response.status_code == 500
+    assert response.mimetype == "text/html"
+    assert "서버 오류가 발생했습니다" in body
+    assert "요청 ID: case-777" in body
+    assert "secret-db.internal" not in body
+
+
+def test_expired_login_on_post_returns_to_the_page_that_sent_it(monkeypatch):
+    app, client = _auth_enabled_client(monkeypatch, "expired_post_next")
+
+    response = client.post(
+        "/recrawl",
+        headers={"Referer": "http://localhost/drafts?status=needs_review"},
+        follow_redirects=False,
+    )
+
+    location = response.headers.get("Location", "")
+    assert response.status_code == 302
+    assert "/login" in location
+    # POST 전용 주소(/recrawl)로 돌아가면 로그인 뒤 405가 났다.
+    assert "next=/drafts?status%3Dneeds_review" in location or "next=%2Fdrafts%3Fstatus%3Dneeds_review" in location
+    with client.session_transaction() as flask_session:
+        flashes = [message for _category, message in flask_session.get("_flashes", [])]
+    assert any("다시 눌러 주세요" in message for message in flashes)
+
+
+def test_expired_login_on_post_ignores_foreign_referrer(monkeypatch):
+    app, client = _auth_enabled_client(monkeypatch, "expired_post_foreign")
+
+    response = client.post("/recrawl", headers={"Referer": "https://evil.example/phish"}, follow_redirects=False)
+
+    location = response.headers.get("Location", "")
+    assert "evil.example" not in location
+    assert "next=/" in location or "next=%2F" in location
+
+
+def test_dashboard_shows_today_new_drafts_and_hides_idle_source(monkeypatch):
+    _db_path, _store, _draft_ids = _seed_review_drafts(monkeypatch, "dashboard_today", 2)
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = True
+    html = app.test_client().get("/").data.decode("utf-8")
+
+    assert "<span>오늘 새 초안</span><b>2</b>" in html
+    assert "<span>기사 초안</span>" not in html
+
+
+def test_drafts_filters_collapse_on_mobile_but_stay_open_when_active(monkeypatch):
+    _db_path, _store, _draft_ids = _seed_review_drafts(monkeypatch, "drafts_filter_drawer", 1)
+
+    from news_summary.web import create_app
+
+    app = create_app()
+    app.testing = True
+    client = app.test_client()
+
+    plain = client.get("/drafts").data.decode("utf-8")
+    assert '<details class="filter-drawer" open data-mobile-collapse>' in plain
+    assert "<summary>필터 더 보기</summary>" in plain
+    assert plain.index('class="filter-drawer"') < plain.index('class="quick-filters"') < plain.index('class="searchbar"')
+
+    filtered = client.get("/drafts?asset=with").data.decode("utf-8")
+    assert '<details class="filter-drawer" open data-mobile-collapse data-keep-open>' in filtered

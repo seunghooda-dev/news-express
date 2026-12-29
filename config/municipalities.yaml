@@ -230,7 +230,12 @@ sources:
       - "act=view"
     selectors:
       link: "a[href*='act=view'][href*='bid=0057']"
-      content: *common_content
+      # 표 전체(.bbs_view)를 읽으면 caption("보도자료 상세페이지로…")·작성자/등록일/조회수·'첨부파일' 칸이
+      # 본문에 섞였다(2026-12-30). 본문 칸만 읽는다 — 공용 목록을 같이 두면 점수가 높은 표 전체가 다시 이긴다.
+      content:
+        - "td.view_content"
+      # 글자 묶음마다 <span>이라 "12 월 30 일"로 띄어졌다 — 인라인 요소는 붙여 읽는다.
+      content_inline_join: true
 
   - id: damyang-county
     name: 담양군청 보도자료

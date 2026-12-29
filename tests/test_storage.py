@@ -647,3 +647,42 @@ def test_add_press_release_inserts_when_previous_url_is_unknown():
 
     assert release_id is not None
     assert store.get_press_release(release_id)["url"] == MUAN_NEW_URL
+
+
+def test_next_review_draft_id_walks_list_order_and_wraps(tmp_path):
+    store = Store(tmp_path / "next-review.sqlite")
+    store.init_db()
+    ids = []
+    for index in range(3):
+        release_id = store.add_press_release(
+            PressRelease(
+                source_id="test-source",
+                source_name="테스트 보도자료",
+                region="광주",
+                title=f"다음 검수 테스트 {index}",
+                url=f"https://example.com/next-review-order-{index}",
+                content="광주시는 새 사업을 추진한다고 밝혔다.",
+                published_at="2026-12-29",
+            )
+        )
+        ids.append(
+            store.add_article_draft(
+                ArticleDraft(
+                    press_release_id=release_id,
+                    title=f"초안 {index}",
+                    body="본문",
+                    review_note="",
+                    model="gemini-3.5-flash:gemini",
+                    created_at=f"2026-12-29T0{index}:00:00+00:00",
+                )
+            )
+        )
+    oldest, middle, newest = ids
+
+    assert store.next_review_draft_id() == newest
+    assert store.next_review_draft_id(newest) == middle
+    assert store.next_review_draft_id(middle) == oldest
+    assert store.next_review_draft_id(oldest) == newest
+
+    store.update_draft(middle, "초안 1", "본문", "", status="approved", change_type="approved")
+    assert store.next_review_draft_id(newest) == oldest

@@ -2694,3 +2694,23 @@ def test_maintenance_poll_does_not_oversleep_when_due_in_under_a_second(monkeypa
 
     collector._next_maintenance_at = datetime.now(timezone.utc) + timedelta(seconds=305.5)
     assert collector._maintenance_poll_seconds() == 306
+
+
+def test_collector_failure_shows_only_exception_type_on_public_status(monkeypatch):
+    # 공개 대시보드에 그대로 나가므로 DB 호스트 같은 예외 원문을 남기지 않는다(2026-12-30).
+    db_path = Path(f"data/.test_collector_failure_text_{uuid4().hex}.sqlite").resolve()
+    store = Store(db_path)
+    store.init_db()
+    collector = AutoCollector(store, Path("config/municipalities.yaml"), enabled=True, require_gemini=True)
+
+    def fail_cycle(*args, **kwargs):
+        raise RuntimeError("connection to server at secret-db.internal failed")
+
+    monkeypatch.setattr("news_summary.scheduler.collect_and_draft_cycle", fail_cycle)
+
+    collector.run_once(label="자동 수집")
+
+    snapshot = collector.snapshot()
+    assert "RuntimeError" in str(snapshot.last_error)
+    assert "secret-db.internal" not in str(snapshot.last_error)
+    assert "운영 로그" in str(snapshot.last_error)

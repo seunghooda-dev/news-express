@@ -10,6 +10,9 @@
   </div>
 </section>
 
+{# 모바일 첫 화면이 필터로만 차서 기사가 안 보였다 — 상태 탭·검색만 두고 나머지는 접는다(2026-12-30). #}
+<details class="filter-drawer" open data-mobile-collapse{% if review_filter or asset_filter or model_filter or source_filter or selected_regions %} data-keep-open{% endif %}>
+<summary>필터 더 보기</summary>
 <section class="quick-filters">
   <a class="{% if review_filter == 'today' %}active{% endif %}" href="{{ url_for('drafts', status=status, review='today', asset=asset_filter, model=model_filter, source=source_filter, q=query, region=selected_regions) }}">오늘 기사</a>
   <a class="{% if review_filter == 'attention' %}active{% endif %}" href="{{ url_for('drafts', status=status or 'needs_review', review='attention', asset=asset_filter, model=model_filter, source=source_filter, q=query, region=selected_regions) }}">주의 필요</a>
@@ -44,6 +47,7 @@
     <option value="rule" {% if model_filter == 'rule' %}selected{% endif %}>규칙 기반</option>
   </select>
 </form>
+</details>
 
 <form class="searchbar" method="get">
   {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
@@ -90,7 +94,7 @@
           <span>{{ source_display_label(draft.source_name) }}</span>
           <span class="badge {{ status_badge_class(draft.status) }}">{{ status_label(draft.status) }}</span>
           {# 게시 시각은 원문이 날짜만 주는 경우가 많아, 앞에는 정확히 아는 초안 생성 시각을 둔다. #}
-          <span title="초안 {{ draft.created_at|date_label }}">{{ draft.created_at|relative_label }}</span>
+          <span title="초안 {{ draft.created_at|date_label }}">초안 {{ draft.created_at|relative_label }}</span>
           {% if draft.published_at %}
             <span title="게시 {{ draft.published_at|date_label }}">게시 {{ draft.published_at|relative_label }}</span>
           {% endif %}
@@ -120,4 +124,18 @@
     <a class="load-more-link" href="{{ more_url }}">더보기</a>
   </div>
 {% endif %}
+<script nonce="{{ csp_nonce() }}">
+  (() => {
+    const drawer = document.querySelector("details[data-mobile-collapse]");
+    const mobile = window.matchMedia("(max-width: 820px)");
+    if (!drawer) return;
+    if (!drawer.hasAttribute("data-keep-open") && mobile.matches) {
+      drawer.open = false;
+    }
+    // 데스크톱에선 접기 손잡이가 숨으므로, 창을 넓히면 다시 펼친다.
+    mobile.addEventListener?.("change", (event) => {
+      if (!event.matches) drawer.open = true;
+    });
+  })();
+</script>
 {% endblock %}

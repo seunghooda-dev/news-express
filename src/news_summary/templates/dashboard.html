@@ -122,7 +122,7 @@
         message.textContent = status.last_error || (done ? "수집 완료" : status.progress_message || "대기 중");
         count.textContent = total ? `${current}/${total}` : "-/-";
         bar.style.width = `${percent}%`;
-        source.textContent = status.progress_source_name ? `현재 기관: ${displaySourceName(status.progress_source_name)}` : (done ? "수집 완료" : "대기 중");
+        source.textContent = status.running && status.progress_source_name ? `현재 기관: ${displaySourceName(status.progress_source_name)}` : (done ? "수집 완료" : "대기 중");
 
         if (wasRunning && done && !reloadQueued) {
           reloadQueued = true;
@@ -191,7 +191,7 @@
           </div>
           <div class="crawl-progress-track"><span data-progress-bar></span></div>
           <p data-progress-source>
-            {% if auto_collector_status.progress_source_name %}
+            {% if auto_collector_status.running and auto_collector_status.progress_source_name %}
               현재 기관: {{ source_display_label(auto_collector_status.progress_source_name) }}
             {% else %}
               대기 중
@@ -216,7 +216,8 @@
 
 <section class="dashboard-summary" aria-label="전체 현황 요약">
   <a class="summary-link" href="{{ url_for('press_releases', region=selected_regions) }}"><span>수집 원문</span><b>{{ counts.press_releases }}</b></a>
-  <a class="summary-link" href="{{ url_for('drafts', region=selected_regions) }}"><span>기사 초안</span><b>{{ counts.drafts }}</b></a>
+  {# 저장 버튼이 없어 기사 초안 수가 검수 대기와 늘 같았다 — 오늘 들어온 양을 보인다(2026-12-30). #}
+  <a class="summary-link" href="{{ url_for('drafts', region=selected_regions) }}"><span>오늘 새 초안</span><b>{{ counts.today_drafts }}</b></a>
   <a class="summary-link" href="{{ url_for('drafts', status='needs_review', region=selected_regions) }}"><span>검수 대기</span><b>{{ counts.needs_review }}</b></a>
   <a class="summary-link summary-warning" href="{{ url_for('drafts', status='needs_review', review='attention', region=selected_regions) }}"><span>주의 필요</span><b>{{ attention_count }}</b></a>
   <a class="summary-link" href="{{ url_for('drafts', status='approved', region=selected_regions) }}"><span>승인 완료</span><b>{{ counts.approved }}</b></a>
