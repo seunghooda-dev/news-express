@@ -5635,19 +5635,19 @@ def test_production_readiness_warns_when_gemini_flash_model_is_missing(monkeypat
     assert "Gemini 모델" in {item["name"] for item in report["issue_items"]}
 
 
-def test_service_health_summary_includes_production_readiness_warning():
+def test_service_health_summary_ignores_production_readiness():
+    # 상용 준비 점검은 운영 관리 화면의 권고다. 수집 장애와 섞이면 'error'가 늘 켜져 진짜 장애를 못 알아본다.
     summary = _service_health_summary(
         {
             "ok": True,
             "database": "ok",
-            "production_readiness_status": "warning",
-            "production_readiness_message": "상용 운영 전 권장 보완 2건이 있습니다.",
+            "production_readiness_status": "error",
+            "production_readiness_message": "상용 운영 전 필수 보완 2건이 있습니다.",
         }
     )
 
-    assert summary["service_status_level"] == "warning"
-    assert summary["service_status_message"] == "상용 운영 전 권장 보완 2건이 있습니다."
-    assert summary["service_status_issues"][0]["component"] == "production_readiness"
+    assert summary["service_status_level"] == "ok"
+    assert summary["service_status_issues"] == []
 
 
 def test_service_health_summary_includes_stale_operations_snapshot_warning():

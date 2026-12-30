@@ -2454,10 +2454,6 @@ def _service_health_summary(payload: dict[str, object]) -> dict[str, object]:
     if deployment_status in {"warning", "error"}:
         add_issue(deployment_status, "deployment_version", payload.get("deployment_version_message"))
 
-    readiness_status = str(payload.get("production_readiness_status") or "")
-    if readiness_status in {"warning", "error"}:
-        add_issue(readiness_status, "production_readiness", payload.get("production_readiness_message"))
-
     collection_status = str(payload.get("collection_check_coverage_status") or "")
     collection_failed_today = int(payload.get("collection_check_coverage_failed_today") or 0)
     collection_unchecked_count = int(payload.get("collection_check_coverage_unchecked_count") or 0)
