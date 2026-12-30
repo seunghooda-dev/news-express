@@ -2859,10 +2859,49 @@ def test_font_is_served_with_long_cache(monkeypatch):
 
     app = create_app()
     app.testing = True
-    response = app.test_client().get("/static/fonts/PretendardVariable.woff2")
+    response = app.test_client().get("/static/fonts/PretendardVariable-common.woff2")
 
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "public, max-age=31536000, immutable"
+
+
+def test_font_is_split_into_common_and_on_demand_rare_files():
+    """2MB 글꼴을 모든 화면이 받던 것을 자주 쓰는 글자와 드문 글자로 나눴다(2026-12-30).
+
+    드문 글자 파일은 unicode-range에 든 글자가 화면에 있을 때만 받는다. 범위에 흔한 한글이
+    섞이면 늘 받게 되고, 빠진 글자가 있으면 그 글자만 시스템 글꼴로 보인다.
+    """
+    package = Path(__file__).resolve().parents[1] / "src/news_summary"
+    static = package / "static"
+    css = (static / "app.css").read_text(encoding="utf-8")
+    layout = (package / "templates/base.html").read_text(encoding="utf-8")
+
+    common_at = css.index('src: url("fonts/PretendardVariable-common.woff2")')
+    rare_at = css.index('src: url("fonts/PretendardVariable-rare.woff2")')
+    # 겹치는 범위에서는 뒤에 정의한 규칙을 먼저 본다 — rare가 뒤에 있어야 한다.
+    assert common_at < rare_at
+    assert "PretendardVariable.woff2" not in css
+    assert "PretendardVariable.woff2" not in layout
+    assert (static / "fonts/PretendardVariable-common.woff2").stat().st_size < 450_000
+    # 원본은 카드뉴스(Pillow)가 직접 읽으므로 남긴다 — 웹 화면만 참조하지 않으면 된다.
+    assert (static / "fonts/PretendardVariable.woff2").exists()
+
+    faces = re.findall(r"@font-face \{(.*?)\}", css, re.S)
+    assert len(faces) == 2
+    assert "unicode-range" not in faces[0]
+    rare_range = re.search(r"unicode-range: ([^;]+);", faces[1]).group(1)
+    rare_codepoints = set()
+    for part in rare_range.split(", "):
+        start, _, end = part[2:].partition("-")
+        rare_codepoints.update(range(int(start, 16), int(end or start, 16) + 1))
+
+    hangul = set(range(0xAC00, 0xD7A4))
+    ks_hangul = {c for c in hangul if len(chr(c).encode("euc_kr")) == 2}
+    assert len(ks_hangul) == 2350
+    assert rare_codepoints & hangul == hangul - ks_hangul
+    # 화면마다 나오는 글자가 rare에 있으면 모든 화면이 1MB를 더 받는다.
+    for char in " Aa0.,·…‘’“”※○□①㎡～「」ㆍ\ufeff\n":
+        assert ord(char) not in rare_codepoints, repr(char)
 
 
 def test_versioned_static_asset_is_served_with_long_cache(monkeypatch):
@@ -11930,8 +11969,8 @@ def test_layout_preloads_font_and_settings_reset_asks_first(monkeypatch):
     client = app.test_client()
 
     dashboard_html = client.get("/").data.decode("utf-8")
-    # app.css의 url("fonts/PretendardVariable.woff2")와 같은 주소여야 한 번만 받는다.
-    assert '<link rel="preload" href="/static/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>' in dashboard_html
+    # app.css의 url("fonts/PretendardVariable-common.woff2")와 같은 주소여야 한 번만 받는다.
+    assert '<link rel="preload" href="/static/fonts/PretendardVariable-common.woff2" as="font" type="font/woff2" crossorigin>' in dashboard_html
     assert 'document.querySelectorAll("button[data-confirm]")' in dashboard_html
     # 주의 0건이면 경고색을 칠하지 않는다.
     assert 'class="summary-link summary-warning"' not in dashboard_html

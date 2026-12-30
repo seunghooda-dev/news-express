@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% if page_title %}{{ page_title }} · {% endif %}KBC NEWS EXPRESS</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg', v=asset_version) }}">
-  {# 글꼴(2MB)이 CSS를 다 읽은 뒤에야 내려받기 시작했다 — 미리 받는다. 주소는 app.css의 url()과 같아야 한 번만 받는다. #}
-  <link rel="preload" href="{{ url_for('static', filename='fonts/PretendardVariable.woff2') }}" as="font" type="font/woff2" crossorigin>
+  {# 글꼴이 CSS를 다 읽은 뒤에야 내려받기 시작했다 — 미리 받는다. 주소는 app.css의 url()과 같아야 한 번만 받는다.
+     드문 글자 파일(rare)은 그런 글자가 있는 화면에서만 필요하니 미리 받지 않는다. #}
+  <link rel="preload" href="{{ url_for('static', filename='fonts/PretendardVariable-common.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v=asset_version) }}">
   {# 카톡·밴드로 퍼갈 때 카드가 미리보기로 떠야 확산된다. #}
   <meta property="og:site_name" content="KBC NEWS EXPRESS">
