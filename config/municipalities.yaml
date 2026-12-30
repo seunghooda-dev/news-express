@@ -45,6 +45,7 @@ sources:
       - "bid=0243"
       - "act=view"
     selectors:
+      page_param: nPage
       item: "#listView > ul"
       link: "a[href*='act=view'][href*='bid=0243']"
       title: "li.title a"
@@ -63,6 +64,7 @@ sources:
       - "bid=0154"
       - "act=view"
     selectors:
+      page_param: nPage
       link: "a[href*='act=view'][href*='bid=0154']"
       content: *common_content
 
@@ -88,6 +90,7 @@ sources:
       - "OfrAction.do"
       - "news_epct_no="
     selectors:
+      page_param: pageIndex
       # 목록은 표가 아니라 ul/li다. 헤더는 .dhead에 따로 있어 .dbody만 잡으면 된다.
       item: ".dbody ul"
       link: "a[onclick*='searchDetail']"
@@ -110,6 +113,7 @@ sources:
       - "OfrAction.do"
       - "news_epct_no="
     selectors:
+      page_param: pageIndex
       item: "table[summary='보도자료 목록'] tr[bgcolor]"
       link: "td:nth-child(2) a[onclick*='searchDetail']"
       title: "td:nth-child(2) a[onclick*='searchDetail']"
@@ -129,6 +133,7 @@ sources:
       - "boardView.do"
       - "REPORT_NEW"
     selectors:
+      page_param: movePage
       link: "a[href*='boardView.do'][href*='REPORT_NEW']"
       content: *common_content
 
@@ -148,6 +153,7 @@ sources:
       - "다음 목록"
       - "마지막 목록"
     selectors:
+      page_param: movePage
       link: "a[href*='boardView.do'][href*='JG_0000000003']"
       content: *common_content
 
@@ -161,6 +167,7 @@ sources:
       - "report_material"
       - "mode=view"
     selectors:
+      page_param: page
       item: ".board_thumb .item"
       link: "a[href*='mode=view'][href*='idx=']"
       title: ".title_box h3"
@@ -179,6 +186,7 @@ sources:
     # 2026-12-08 게시판 표 안 링크만 잡는다. 인쇄 도구(?print=true...mode=view)·하단 배너(/www/support/banner)도
     # mode=view·idx를 달고 있어 회차마다 게시판 밖 링크 4개를 상세 요청했다.
     selectors:
+      page_param: page
       link: "table.board_basic a[href*='mode=view'][href*='idx=']"
       title_attr: "title"
       content: *common_content
@@ -196,6 +204,7 @@ sources:
       - "/kr/news/0006/0001/"
       - "mode=view"
     selectors:
+      page_param: pageIndex
       item: "tbody tr"
       link: "a[href*='mode=view'][href*='seq=']"
       title: ".title_minwon a"
@@ -214,6 +223,7 @@ sources:
       - "/www/administration/reporting/coverage"
       - "mode=view"
     selectors:
+      page_param: page
       link: "a[href*='mode=view'][href*='idx=']"
       title_attr: "title"
       content: *common_content
@@ -229,6 +239,7 @@ sources:
       - "bid=0057"
       - "act=view"
     selectors:
+      page_param: nPage
       link: "a[href*='act=view'][href*='bid=0057']"
       # 표 전체(.bbs_view)를 읽으면 caption("보도자료 상세페이지로…")·작성자/등록일/조회수·'첨부파일' 칸이
       # 본문에 섞였다(2026-12-30). 본문 칸만 읽는다 — 공용 목록을 같이 두면 점수가 높은 표 전체가 다시 이긴다.
@@ -248,6 +259,8 @@ sources:
       - "/board/detail"
       - "BBS_0000007"
     selectors:
+      page_param: BEGIN_ROW_IDX
+      page_step: 10
       params:
         domainId: "DOM_0000001"
         boardId: "BBS_0000007"
@@ -279,6 +292,7 @@ sources:
       - "view.do"
       - "BBS_000000000000151"
     selectors:
+      page_param: pageIndex
       link: "a[href*='view.do'][href*='BBS_000000000000151']"
       content: *common_content
 
@@ -301,6 +315,7 @@ sources:
     # '오늘의 구례' 팝업(지난 글 링크 61개)이 붙었고 상세 '작성일'은 모든 글이 12-03이라, 지난 글이
     # 12/03자 새 글로 들어갔다(docs/01-plan/features/gurye-today-popup-fix.plan.md).
     selectors:
+      page_param: pageIndex
       link: "div.board_photo a[href*='view.do'][href*='BBS_0000000000000300']"
       published_at: "span.date"
       content: *common_content
@@ -315,6 +330,7 @@ sources:
       - "boardView.do"
       - "BD_00025"
     selectors:
+      page_param: movePage
       link: "a[href*='boardView.do'][href*='BD_00025']"
       content: *common_content
 
@@ -328,6 +344,7 @@ sources:
       - "press_release"
       - "mode=view"
     selectors:
+      page_param: page
       link: "a[href*='mode=view'][href*='idx=']"
       title_attr: "title"
       content: *common_content
@@ -348,6 +365,7 @@ sources:
       - "act=view"
       - "b_code=0000000001"
     selectors:
+      page_param: nPage
       link: "a[href*='act=view'][href*='b_code=0000000001']"
       title_attr: "title"
       content:
@@ -367,6 +385,7 @@ sources:
       - "/jh_news"
       - "mode=view"
     selectors:
+      page_param: page
       link: "a[href*='mode=view'][href*='idx=']"
       title_attr: "title"
       content: *common_content
@@ -402,6 +421,7 @@ sources:
       - "/www/government/news/press"
       - "mode=view"
     selectors:
+      page_param: page
       link: "a[href*='mode=view'][href*='idx=']"
       title_attr: "title"
       content: *common_content
@@ -416,6 +436,7 @@ sources:
       - "view.9is"
       - "BBSMSTR_000000000131"
     selectors:
+      page_param: nowPageNum
       link: "a[href*='view.9is'][href*='BBSMSTR_000000000131']"
       content:
         - ".data_cont"
@@ -430,6 +451,7 @@ sources:
     include_url_contains:
       - "/bodo/show/"
     selectors:
+      page_param: page
       item: "dl.board_photonews"
       link: "a[href*='/bodo/show/']"
       title: ".title"
@@ -449,6 +471,7 @@ sources:
     include_url_contains:
       - "/www/bbs/170/"
     selectors:
+      page_param: page
       params:
         bbsSeq: 170
         bbsClSeq: 14
@@ -476,6 +499,7 @@ sources:
       - "boardView.do"
       - "NEWS"
     selectors:
+      page_param: movePage
       link: "a[href*='boardView.do'][href*='NEWS']"
       content: *common_content
 
@@ -497,6 +521,7 @@ sources:
     include_url_contains:
       - "/www/bbs/23/"
     selectors:
+      page_param: page
       params:
         bbsSeq: 23
         page: 0
@@ -534,6 +559,7 @@ sources:
     # 2026-12-08 목록 행 단위로 읽어 게시일은 목록 td.list_reg_date, 제목은 상세 h3.title_en(전체 제목)을 쓴다.
     # 목록 제목은 '...'로 잘려(운영 13건 중 7건) 원문 제목이 잘린 채 저장됐고, 게시일은 본문 첫 날짜에서 읽혔다.
     selectors:
+      page_param: page
       item: "table tbody tr"
       title: "td.list_title a[href*='/bodo/show/']"
       link: "td.list_title a[href*='/bodo/show/']"
@@ -551,6 +577,7 @@ sources:
       - "nttId="
       - "BBSMSTR_000000000036"
     selectors:
+      page_param: pageIndex
       link: "a[href*='nttId='][href*='BBSMSTR_000000000036']"
       title_attr: "title"
       content: *common_content
@@ -565,6 +592,7 @@ sources:
       - "B0016.cs"
       - "act=read"
     selectors:
+      page_param: pageIndex
       item: "ul.news_list li.thumb_news"
       title: ".news_tit"
       link: "a[href*='act=read'][href*='articleId=']"
@@ -582,6 +610,7 @@ sources:
     include_url_contains:
       - "participation_07_03/show"
     selectors:
+      page_param: page
       link: "a[href*='participation_07_03/show']"
       detail_published_at: ".show_form"
       content:

@@ -893,6 +893,14 @@ class Store:
                     (source.name, source.region, source.id, source.name, source.region),
                 )
 
+    def has_press_release(self, item: PressRelease) -> bool:
+        urls = [url for url in (item.url, item.previous_url) if url]
+        with self.connect() as conn:
+            return any(
+                conn.execute("SELECT 1 FROM press_releases WHERE url = ?", (_canonical_url(url),)).fetchone()
+                for url in urls
+            )
+
     def add_press_release(self, item: PressRelease) -> int | None:
         item_url = _canonical_url(item.url)
         with self.connect() as conn:

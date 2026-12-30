@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import time
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -138,6 +139,8 @@ _LIBRARY_KOREA_HOLIDAYS_FAILED_KEYS: set[tuple[int, ...]] = set()
 
 
 DEFAULT_COLLECT_LIMIT = 30
+# 긴 장애 뒤 밀린 글을 찾아 읽는 최대 쪽 수(1쪽 포함).
+CATCH_UP_MAX_PAGES = 3
 # 기관 하나가 끝날 때마다 즉시 변환하는 최대 건수(대기열 소진의 기본 한도와 같다).
 INLINE_DRAFT_LIMIT = 25
 DECORATIVE_ASSET_CLEANUP_LIMIT = 2000
@@ -239,6 +242,7 @@ def collect_enabled_sources(
             )
             continue
 
+        releases = catch_up_next_pages(store, source, releases, limit=limit)
         # 보관 필터가 지우기 전에 목록 기준 최신 게시일을 남긴다(기관 정체 감지의 재료).
         record_source_latest_published(store, source, releases)
         retained_releases, source_skipped = filter_releases_by_retention(releases, retention_cutoff)
@@ -432,6 +436,7 @@ def _retry_transient_source_once(
         logger.exception("transient collection retry unexpected failure source_id=%s source_name=%s", source.id, source.name)
         return 0, message, (not is_final_attempt and _should_retry_transient_collection_failure(failure_stage, failure_reason))
 
+    releases = catch_up_next_pages(store, source, releases, limit=limit)
     retention_cutoff = collection_retention_cutoff_date()
     retained_releases, source_skipped = filter_releases_by_retention(releases, retention_cutoff)
     source_inserted = 0
@@ -520,6 +525,84 @@ def collect_source_with_fallback(source: Source, limit: int = DEFAULT_COLLECT_LI
         return releases
     assert last_error is not None
     raise last_error
+
+
+def catch_up_next_pages(
+    store: Store,
+    source: Source,
+    releases: list[PressRelease],
+    limit: int = DEFAULT_COLLECT_LIMIT,
+) -> list[PressRelease]:
+    """1쪽 마지막 글까지 처음 보는 글이면 밀린 글이 더 있다고 보고 다음 쪽을 이어 받는다.
+
+    긴 누리집 장애나 중계 중단 뒤 첫 화면에서 밀려난 글을 놓치지 않기 위해서다. 부가 수집이라
+    실패해도 이미 받은 글은 그대로 돌려준다(docs/01-plan/features/catch-up-pages-and-health-level.plan.md).
+    """
+    if not (source.selectors or {}).get("page_param"):
+        return releases
+    try:
+        cutoff = collection_retention_cutoff_date()
+        if not _may_have_older_unsaved(store, releases, cutoff):
+            return releases
+        if limit < DEFAULT_COLLECT_LIMIT and len(releases) >= limit:
+            # 자동 복구는 적게 받는다. 1쪽이 잘렸으면 전체부터 다시 받아야 중간이 비지 않는다.
+            releases = collect_source_with_fallback(source, limit=DEFAULT_COLLECT_LIMIT)
+        collected = list(releases)
+        seen = {release.url for release in collected}
+        page_releases = collected
+        for page in range(2, CATCH_UP_MAX_PAGES + 1):
+            if not _may_have_older_unsaved(store, page_releases, cutoff):
+                break
+            page_source, first_value = _page_source(source, page)
+            page_releases = [
+                _restore_page_value(release, source.selectors["page_param"], first_value)
+                for release in collect_source(page_source, limit=DEFAULT_COLLECT_LIMIT)
+            ]
+            page_releases = [release for release in page_releases if release.url not in seen]
+            seen.update(release.url for release in page_releases)
+            collected.extend(page_releases)
+            logger.info(
+                "catch up page collected source_id=%s page=%s releases=%s", source.id, page, len(page_releases)
+            )
+        return collected
+    except Exception as exc:  # noqa: BLE001 - 다음 쪽 실패가 1쪽 수집의 성공을 뒤집으면 안 된다
+        logger.warning("catch up pages failed source_id=%s error=%s", source.id, exc)
+        return releases
+
+
+def _may_have_older_unsaved(store: Store, releases: list[PressRelease], cutoff: date) -> bool:
+    # 목록은 최신순이고 고정 공지는 위에 붙으므로 마지막 글로 판단한다.
+    if not releases:
+        return False
+    published = press_release_published_date(releases[-1])
+    return bool(published and published >= cutoff and not store.has_press_release(releases[-1]))
+
+
+def _page_source(source: Source, page: int) -> tuple[Source, str]:
+    """page번째 쪽을 요청하는 설정과, 1쪽의 쪽 값을 돌려준다."""
+    selectors = source.selectors or {}
+    name = str(selectors["page_param"])
+    step = int(selectors.get("page_step", 1))
+    if source.type == "json_board":
+        params = dict(selectors.get("params") or {})
+        first = int(params.get(name, 1))
+        params[name] = first + (page - 1) * step
+        return replace(source, selectors={**selectors, "params": params}), str(first)
+    parts = urlsplit(source.list_url or "")
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    first = int(next((value for key, value in query if key == name and value.isdigit()), 1))
+    query = [(key, value) for key, value in query if key != name] + [(name, str(first + (page - 1) * step))]
+    return replace(source, list_url=urlunsplit(parts._replace(query=urlencode(query)))), str(first)
+
+
+def _restore_page_value(release: PressRelease, name: str, first_value: str) -> PressRelease:
+    # 해남은 글 주소에 쪽 번호가 남는다. 1쪽 값으로 되돌려야 같은 글이 두 번 저장되지 않는다.
+    parts = urlsplit(release.url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    if not any(key == name for key, _value in query):
+        return release
+    query = [(key, first_value if key == name else value) for key, value in query]
+    return replace(release, url=urlunsplit(parts._replace(query=urlencode(query))))
 
 
 def _source_collection_candidates(source: Source) -> list[Source]:

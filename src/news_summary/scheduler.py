@@ -22,6 +22,7 @@ from .service import (
     business_days_between,
     classify_collection_failure,
     collect_and_draft_cycle,
+    catch_up_next_pages,
     collect_source_with_fallback,
     collection_retention_cutoff_date,
     draft_pending_releases,
@@ -863,6 +864,9 @@ class AutoCollector:
             }.get(candidate.reason, "자동 복구 재검증")
             try:
                 releases = collect_source_with_fallback(source, limit=max(5, min(self.collect_limit, 10)))
+                releases = catch_up_next_pages(
+                    self.store, source, releases, limit=max(5, min(self.collect_limit, 10))
+                )
             except Exception as exc:  # noqa: BLE001 - recovery should record and continue per source.
                 failure_stage, failure_reason = classify_collection_failure(exc)
                 message = f"{source.name} {prefix} 실패: {type(exc).__name__}: {exc}"
